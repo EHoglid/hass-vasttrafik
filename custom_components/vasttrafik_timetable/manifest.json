@@ -1,6 +1,7 @@
 {
   "domain": "vasttrafik_timetable",
   "name": "Västtrafik Departure Board",
+  "categories": ["vehicles_transport"],
   "codeowners": ["@EHoglid"],
   "config_flow": true,
   "dependencies": ["frontend", "http", "lovelace"],
