@@ -84,6 +84,21 @@ Each stop creates:
   `line_border_color` from the stop-area departures response.
 - **Minutes until departure**: whole minutes until the next departure.
 
+The `departures` attribute is available live but is not stored in the
+recorder history, since it changes on every refresh.
+
+The sensors' state history is of little use, since it changes every minute.
+To keep these sensors out of history and the activity log entirely, add this
+to `configuration.yaml`:
+
+```yaml
+recorder:
+  exclude:
+    entity_globs:
+      - sensor.*_next_departure
+      - sensor.*_minutes_until_departure
+```
+
 ## Dashboard card
 
 The integration includes a colored **Västtrafik departure board** Lovelace card. The

@@ -87,6 +87,9 @@ class VasttrafikSensorBase(
 class VasttrafikNextDepartureSensor(VasttrafikSensorBase):
     """Timestamp and timetable for upcoming departures."""
 
+    # The timetable changes every refresh; keep it live-only to avoid recorder bloat.
+    _unrecorded_attributes = frozenset({"departures"})
+
     def __init__(self, entry: VasttrafikConfigEntry) -> None:
         super().__init__(
             entry,
