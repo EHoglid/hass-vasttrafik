@@ -13,6 +13,10 @@ departures from selected Västtrafik stop areas. It uses the Journey Planner API
 fetches the configured time window with pagination, and refreshes once per
 minute.
 
+<p align="center">
+  <img src="https://raw.githubusercontent.com/EHoglid/hass-vasttrafik/master/docs/images/card.png" alt="Västtrafik departure board card showing grouped departures with line colors, next and then times, and platforms" width="500">
+</p>
+
 The Västtrafik name and logo are trademarks of Västtrafik and are used only to
 identify the service. They are not covered by this repository's MIT license.
 
@@ -133,6 +137,21 @@ hold_action:
 double_tap_action:
   action: none
 ```
+
+### Visual editor
+
+All settings are also available in the visual card editor. They're grouped into
+collapsible **Departures**, **Appearance**, and **Interactions** sections, with a
+live preview next to them.
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/EHoglid/hass-vasttrafik/master/docs/images/editor-overview.png" alt="Card editor with Departures, Appearance and Interactions sections next to a live preview" width="800">
+</p>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/EHoglid/hass-vasttrafik/master/docs/images/editor-departures.png" alt="Departures section with line and platform filters and switches for the Then column and wheelchair icon" width="380">
+  <img src="https://raw.githubusercontent.com/EHoglid/hass-vasttrafik/master/docs/images/editor-interactions.png" alt="Interactions section with tap, hold and double tap behavior pickers" width="380">
+</p>
 
 The card automatically rotates through additional pages and shows the current
 page, progress bar, and page indicators. The JavaScript card only requires a
