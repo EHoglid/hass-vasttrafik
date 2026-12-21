@@ -185,8 +185,10 @@
                 <a href="https://developer.vasttrafik.se/"
                   >developer.vasttrafik.se</a
                 >
-                and subscribe it to <strong>Planera Resa v4</strong>. Keep the
-                Client ID and Client Secret available for the first setup.
+                and subscribe it to <strong>Planera Resa v4</strong>. Also
+                subscribe to <strong>Störning v1</strong> to show traffic
+                disruptions. Keep the Client ID and Client Secret available for
+                the first setup.
               </p>
             </div>
           </article>
@@ -246,6 +248,7 @@ title: Lindholmen
 size: m
 show_departure_after: true
 lines: "10, 12, 19, 21, X1"
+disruption_display: footer
 page_seconds: 5</code></pre>
             </div>
             <div class="settings-list">
@@ -263,6 +266,13 @@ page_seconds: 5</code></pre>
               <div>
                 <b>Line filters</b
                 ><span>Show only selected line numbers or names.</span>
+              </div>
+              <div>
+                <b>Disruptions</b
+                ><span
+                  >Warning icons on affected stops and departures, or a
+                  rotating footer sorted by severity; tap for details.</span
+                >
               </div>
               <div>
                 <b>Automatic paging</b
@@ -289,6 +299,10 @@ page_seconds: 5</code></pre>
             <li>Maximum departures per line and direction</li>
             <li>API page size and optional occupancy data</li>
             <li>Optional RFC 3339 start date and time</li>
+            <li>
+              Traffic disruptions with a binary sensor and events for
+              automations
+            </li>
           </ul>
         </div>
       </section>

@@ -11,14 +11,18 @@ from homeassistant.components.sensor import (
 )
 from homeassistant.const import UnitOfTime
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
-from . import VasttrafikConfigEntry
-from .api import Departure
-from .const import CONF_STOP_GID, CONF_STOP_NAME, DOMAIN
+from . import VasttrafikConfigEntry, stop_device_info
+from .api import (
+    Departure,
+    TrafficSituation,
+    platforms_by_stop_point,
+    situation_attributes,
+)
+from .const import CONF_STOP_GID, CONF_STOP_NAME
 from .coordinator import VasttrafikCoordinator
 
 
@@ -36,7 +40,9 @@ async def async_setup_entry(
     )
 
 
-def _departure_attributes(departure: Departure) -> dict[str, Any]:
+def _departure_attributes(
+    departure: Departure, situations: list[TrafficSituation]
+) -> dict[str, Any]:
     return {
         "line": departure.line,
         "line_name": departure.line_name,
@@ -51,6 +57,11 @@ def _departure_attributes(departure: Departure) -> dict[str, Any]:
         "cancelled": departure.cancelled,
         "transport_mode": departure.transport_mode,
         "is_wheelchair_accessible": departure.is_wheelchair_accessible,
+        "situation_ids": [
+            situation.id
+            for situation in situations
+            if situation.affects(departure)
+        ],
     }
 
 
@@ -71,24 +82,19 @@ class VasttrafikSensorBase(
         self._stop_name = entry.data[CONF_STOP_NAME]
         stop_gid = entry.data[CONF_STOP_GID]
         self._attr_unique_id = f"{stop_gid}_{description.key}"
-        self._attr_device_info = dr.DeviceInfo(
-            identifiers={(DOMAIN, stop_gid)},
-            name=self._stop_name,
-            manufacturer="Västtrafik",
-            model="Departure board",
-            entry_type=dr.DeviceEntryType.SERVICE,
-        )
+        self._attr_device_info = stop_device_info(entry)
 
     @property
     def next_departure(self) -> Departure | None:
-        return self.coordinator.data[0] if self.coordinator.data else None
+        departures = self.coordinator.data.departures
+        return departures[0] if departures else None
 
 
 class VasttrafikNextDepartureSensor(VasttrafikSensorBase):
     """Timestamp and timetable for upcoming departures."""
 
     # Changes every refresh; keep it live-only to avoid recorder bloat.
-    _unrecorded_attributes = frozenset({"departures"})
+    _unrecorded_attributes = frozenset({"departures", "situations"})
 
     def __init__(self, entry: VasttrafikConfigEntry) -> None:
         super().__init__(
@@ -108,13 +114,22 @@ class VasttrafikNextDepartureSensor(VasttrafikSensorBase):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        return {
+        departures = self.coordinator.data.departures
+        situations = self.coordinator.data.situations or []
+        attributes: dict[str, Any] = {
             "stop_name": self._stop_name,
             "departures": [
-                _departure_attributes(departure)
-                for departure in self.coordinator.data
-            ]
+                _departure_attributes(departure, situations)
+                for departure in departures
+            ],
         }
+        if self.coordinator.include_disruptions:
+            platforms = platforms_by_stop_point(departures)
+            attributes["situations"] = [
+                situation_attributes(situation, platforms)
+                for situation in situations
+            ]
+        return attributes
 
 
 class VasttrafikMinutesSensor(VasttrafikSensorBase):

@@ -14,7 +14,7 @@ fetches the configured time window with pagination, and refreshes once per
 minute.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/EHoglid/hass-vasttrafik/master/docs/images/card.png" alt="Västtrafik departure board card showing grouped departures with line colors, next and then times, and platforms" width="500">
+  <img src="https://raw.githubusercontent.com/EHoglid/hass-vasttrafik/master/docs/images/card.png" alt="Västtrafik departure board card showing departures with line colors, next and then times, platforms, disruption icons and a footer with the most severe disruption" width="500">
 </p>
 
 The Västtrafik name and logo are trademarks of Västtrafik and are used only to
@@ -57,6 +57,10 @@ repository to Marketplace:
   application's client ID and client secret when prompted.
 4. Search for a stop, select a result, and configure its departure query.
 
+To show traffic disruptions, also subscribe the application to **Störning v1**.
+Without that subscription, departures still work, but the disruption binary
+sensor stays unavailable and a single warning is logged.
+
 When adding another stop, the integration reuses the credentials from the
 existing Västtrafik entry. You only need to search for and select the new stop.
 
@@ -69,6 +73,7 @@ The stop configuration supports:
 - API page size (default: 10)
 - Optional occupancy data
 - Optional filtering by direction stop-area GID
+- Traffic disruptions from Störning v1 (default: on)
 
 All API pages in the selected time window are fetched automatically.
 
@@ -83,9 +88,20 @@ Each stop creates:
   `line_name`, `line_background_color`, `line_foreground_color`, and
   `line_border_color` from the stop-area departures response.
 - **Minutes until departure**: whole minutes until the next departure.
+- **Disruption** (binary sensor, only when disruptions are enabled): `on`
+  while the stop area has at least one active traffic situation. Attributes:
+  `count`, `max_severity` (`info`, `warning`, or `severe`), `affected_lines`,
+  and `situations` (title, description, severity, level, start, end, lines,
+  and platforms for each situation).
 
-The `departures` attribute is available live but is not stored in the
-recorder history, since it changes on every refresh.
+Disruptions are fetched from the Störning v1 stop-area endpoint every five
+minutes. Disrupted departures get `situation_ids` in the `departures`
+attribute, and the next departure sensor also gets the `situations` attribute.
+Each situation has a unique `id`; Västtrafik can reuse the same
+`situation_number` for several situations, for example one per affected line.
+
+The `departures` and `situations` attributes are available live but are not
+stored in the recorder history, since they can be large and change often.
 
 The sensors' state history is of little use, since it changes every minute.
 To keep these sensors out of history and the activity log entirely, add this
@@ -97,6 +113,45 @@ recorder:
     entity_globs:
       - sensor.*_next_departure
       - sensor.*_minutes_until_departure
+```
+
+### Disruption automations
+
+Use the binary sensor to react to any disruption at a stop:
+
+```yaml
+triggers:
+  - trigger: state
+    entity_id: binary_sensor.lindholmen_goteborg_disruption
+    to: "on"
+actions:
+  - action: notify.mobile_app_phone
+    data:
+      message: >
+        {{ state_attr(trigger.entity_id, 'count') }} disruption(s) at Lindholmen
+```
+
+For each new or resolved situation, the integration also fires
+`vasttrafik_timetable_disruption_started` and
+`vasttrafik_timetable_disruption_ended` events. The event data contains
+`entry_id`, `stop_gid`, `stop_name`, `id`, `situation_number`, `title`,
+`description`, `severity`, `level`, `start`, `end`, `lines`, `line_details`,
+and `platforms`. Situations that are already active when Home Assistant
+starts don't fire a started event. For example, to be notified only for line
+16:
+
+```yaml
+triggers:
+  - trigger: event
+    event_type: vasttrafik_timetable_disruption_started
+conditions:
+  - condition: template
+    value_template: "{{ '16' in trigger.event.data.lines }}"
+actions:
+  - action: notify.mobile_app_phone
+    data:
+      title: "{{ trigger.event.data.title }}"
+      message: "{{ trigger.event.data.description }}"
 ```
 
 ## Dashboard card
@@ -136,6 +191,18 @@ Card settings:
   names such as `10, 12, Buss 19`. Leave empty to show all lines.
 - `show_departure_after`: `true` or `false`, default `true`. When false, the
   `Then/Därefter` column is hidden entirely.
+- `show_disruptions`: `true` or `false`, default `true`. Shows a warning chip
+  next to the stop name and an icon on disrupted departures. Tap either to
+  open the disruption details. The chip respects the `lines` and `platforms`
+  filters.
+- `disruption_display`: `header` (default) or `footer`. With `footer`, the
+  header chip is replaced by a light footer below the departures and page
+  dots. The footer shows the severity icon, the affected line badges and the
+  title of one message at a time, sorted by severity and rotating every
+  `page_seconds` with a vertical indicator on the left. Tap the footer to open
+  the details of all disruptions. In the visual editor, open **Departures** and
+  expand **Show disruptions** with the arrow next to its switch to choose this
+  option.
 - `page_seconds`: page rotation interval from 1 to 60 seconds (default: 5).
 - `tap_action`, `hold_action`, `double_tap_action`: standard Home Assistant
   [card actions](https://www.home-assistant.io/dashboards/actions/), such as
@@ -153,6 +220,18 @@ double_tap_action:
   action: none
 ```
 
+### Disruptions on the card
+
+With `disruption_display: header`, a chip next to the stop name shows the
+number of disruptions in the most severe colour. With `footer`, the messages
+rotate below the departures instead (see the screenshot at the top). Either way,
+tapping opens a dialog with the details of each disruption.
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/EHoglid/hass-vasttrafik/master/docs/images/card-header-mode.png" alt="Card in header mode with a disruption count chip next to the stop name and icons on affected departures" width="380">
+  <img src="https://raw.githubusercontent.com/EHoglid/hass-vasttrafik/master/docs/images/disruption-dialog.png" alt="Disruption dialog listing each disruption with severity, validity, affected lines, description and platforms" width="300">
+</p>
+
 ### Visual editor
 
 All settings are also available in the visual card editor. They're grouped into
@@ -164,7 +243,7 @@ live preview next to them.
 </p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/EHoglid/hass-vasttrafik/master/docs/images/editor-departures.png" alt="Departures section with line and platform filters and switches for the Then column and wheelchair icon" width="380">
+  <img src="https://raw.githubusercontent.com/EHoglid/hass-vasttrafik/master/docs/images/editor-departures.png" alt="Departures section with line and platform filters, switches for the Then column, wheelchair icon and disruptions, and the expanded Show disruptions as option" width="380">
   <img src="https://raw.githubusercontent.com/EHoglid/hass-vasttrafik/master/docs/images/editor-interactions.png" alt="Interactions section with tap, hold and double tap behavior pickers" width="380">
 </p>
 

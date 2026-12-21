@@ -18,6 +18,7 @@ async def async_get_config_entry_diagnostics(
 ) -> dict[str, Any]:
     """Return diagnostics for a config entry."""
     coordinator = entry.runtime_data
+    data = coordinator.data
     return {
         "entry_data": async_redact_data(dict(entry.data), TO_REDACT),
         "entry_options": async_redact_data(dict(entry.options), TO_REDACT),
@@ -35,7 +36,34 @@ async def async_get_config_entry_diagnostics(
                 "cancelled": departure.cancelled,
                 "transport_mode": departure.transport_mode,
                 "is_wheelchair_accessible": departure.is_wheelchair_accessible,
+                "line_gid": departure.line_gid,
+                "journey_gid": departure.journey_gid,
+                "stop_point_gid": departure.stop_point_gid,
             }
-            for departure in (coordinator.data or [])
+            for departure in (data.departures if data else [])
         ],
+        "include_disruptions": coordinator.include_disruptions,
+        "situations": [
+            {
+                "id": situation.id,
+                "situation_number": situation.situation_number,
+                "title": situation.title,
+                "severity": situation.severity,
+                "level": situation.level,
+                "start": situation.start_time.isoformat()
+                if situation.start_time
+                else None,
+                "end": situation.end_time.isoformat()
+                if situation.end_time
+                else None,
+                "line_gids": [line.gid for line in situation.lines],
+                "journey_gids": list(situation.journey_gids),
+                "stop_point_gids": [
+                    stop.gid for stop in situation.stop_points
+                ],
+            }
+            for situation in data.situations
+        ]
+        if data and data.situations is not None
+        else None,
     }

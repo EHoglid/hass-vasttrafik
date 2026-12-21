@@ -117,7 +117,7 @@
       assert(changed.entity === config.entity, "Existing config was lost");
 
       const rows = [...editor.shadowRoot.querySelectorAll(".toggle-row")];
-      assert(rows.length === 2, "Toggle rows missing");
+      assert(rows.length === 3, "Toggle rows missing");
       const wheelchairSwitch = rows[1].querySelector("ha-switch");
       assert(wheelchairSwitch.checked === false, "Wheelchair default incorrect");
       rows[1].querySelector(".toggle-title").click();
@@ -133,6 +133,87 @@
       assert(
         rows[0].querySelector("ha-switch").checked === true,
         "Default show departure after incorrect",
+      );
+      assert(
+        rows[2].querySelector("ha-switch").checked === true,
+        "Default show disruptions incorrect",
+      );
+      const displayForm = forms.find((form) => form.schema.some((field) => field.name === "disruption_display"));
+      assert(displayForm, "Disruption display dropdown missing");
+      const expandButton = rows[2].querySelector("button.toggle-expand");
+      assert(expandButton, "Show disruptions expand button missing");
+      assert(!rows[0].querySelector("button.toggle-expand"), "Unexpected expand button");
+      assert(
+        rows[2].nextElementSibling === displayForm,
+        "Disruption display dropdown not inside the Show disruptions row",
+      );
+      assert(displayForm.data.disruption_display === "header", "Default disruption display incorrect");
+      assert(displayForm.hidden && expandButton.getAttribute("aria-expanded") === "false", "Details expanded by default");
+      changed = null;
+      expandButton.click();
+      assert(changed === null, "Expand button changed config");
+      assert(!displayForm.hidden && expandButton.getAttribute("aria-expanded") === "true", "Details did not expand");
+      expandButton.click();
+      assert(displayForm.hidden, "Details did not collapse");
+
+      const situation = {
+        id: `x" data-evil="1`,
+        situation_number: `x" data-evil="1`,
+        title: payload,
+        description: payload,
+        level: `info" onclick="window.injected=true`,
+        start: payload,
+        end: null,
+        line_details: [
+          { designation: payload, background_color: payload, text_color: "#123abc" },
+        ],
+        platforms: [payload],
+      };
+      row.innerHTML = card._row(
+        [{ ...departure, situation_ids: [situation.id] }],
+        "s",
+        false,
+        false,
+        new Map([[situation.id, situation]]),
+      );
+      const marker = row.querySelector(".disruption-icon");
+      assert(marker, "Disruption icon missing for affected departure");
+      assert(
+        marker.getAttribute("data-disruptions") === situation.id,
+        "Situation id not preserved literally",
+      );
+      assert(!row.querySelector("[data-evil]"), "Situation id injected attribute");
+      assert(marker.getAttribute("title") === payload, "Title not preserved literally");
+      assert(!row.querySelector("img"), "Disruption icon injected markup");
+      assert(marker.classList.contains("level-info"), "Unknown level must render as info");
+
+      const details = document.createElement("div");
+      details.innerHTML = card._situationHtml(situation);
+      assert(!details.querySelector("img"), "Situation details injected markup");
+      assert(!details.querySelector("[onclick]"), "Situation level injected attribute");
+      assert(details.querySelector(".situation.level-info"), "Unknown level not normalized");
+      assert(
+        details.querySelector(".line-badge").style.getPropertyValue("--line-background") === "#555555",
+        "Invalid situation line color did not use fallback",
+      );
+      assert(details.querySelector("h3").textContent === payload, "Situation title changed");
+
+      const footer = document.createElement("div");
+      footer.innerHTML = card._footerHtml([situation, { ...situation, id: "second" }], 1);
+      assert(!footer.querySelector("img"), "Footer injected markup");
+      assert(!footer.querySelector("[onclick]"), "Footer level injected attribute");
+      assert(!footer.querySelector("[data-evil]"), "Footer injected attribute");
+      assert(footer.querySelector(".disruption-footer.level-info"), "Footer level not normalized");
+      assert(footer.querySelector(".footer-title").textContent === payload, "Footer title changed");
+      assert(footer.querySelector(".footer-line").textContent === payload, "Footer line changed");
+      assert(
+        footer.querySelector(".footer-line").style.getPropertyValue("--line-background") === "#555555",
+        "Invalid footer line color did not use fallback",
+      );
+      assert(
+        footer.querySelectorAll(".footer-indicator span").length === 2
+          && footer.querySelectorAll(".footer-indicator span")[1].classList.contains("active"),
+        "Footer indicator incorrect",
       );
       results.textContent = `PASS: ${checks} checks`;
     } catch (error) {

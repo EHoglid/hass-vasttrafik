@@ -1,4 +1,4 @@
-"""Async client for the Västtrafik Journey Planner v4 API."""
+"""Async client for the Västtrafik Journey Planner v4 and Störning v1 APIs."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import logging
 import time
 from dataclasses import dataclass
 from datetime import datetime
+from hashlib import sha256
 from typing import Any
 
 from aiohttp import ClientError, ClientSession
@@ -14,7 +15,24 @@ _LOGGER = logging.getLogger(__name__)
 
 TOKEN_URL = "https://ext-api.vasttrafik.se/token"
 API_BASE_URL = "https://ext-api.vasttrafik.se/pr/v4"
+TRAFFIC_SITUATIONS_BASE_URL = "https://ext-api.vasttrafik.se/ts/v1"
 MAX_DEPARTURE_PAGES = 100
+
+LEVEL_INFO = "info"
+LEVEL_WARNING = "warning"
+LEVEL_SEVERE = "severe"
+LEVEL_RANK = {LEVEL_INFO: 0, LEVEL_WARNING: 1, LEVEL_SEVERE: 2}
+# Störning v1 does not document its severity values, so match loosely and
+# treat anything unknown as informational.
+_SEVERE_VALUES = {
+    "severe",
+    "verysevere",
+    "serious",
+    "veryserious",
+    "high",
+    "critical",
+}
+_WARNING_VALUES = {"normal", "medium", "moderate", "warning"}
 
 
 def _bounded_int(value: Any, default: int, minimum: int, maximum: int) -> int:
@@ -31,6 +49,10 @@ class VasttrafikApiError(Exception):
 
 class VasttrafikAuthenticationError(VasttrafikApiError):
     """Raised when Västtrafik rejects the credentials."""
+
+
+class VasttrafikForbiddenError(VasttrafikApiError):
+    """Raised when the application is not subscribed to an API."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,6 +79,9 @@ class Departure:
     cancelled: bool
     transport_mode: str | None
     is_wheelchair_accessible: bool | None
+    line_gid: str | None = None
+    journey_gid: str | None = None
+    stop_point_gid: str | None = None
 
     @property
     def delay_minutes(self) -> int:
@@ -65,9 +90,270 @@ class Departure:
         return round(difference.total_seconds() / 60)
 
 
+@dataclass(frozen=True, slots=True)
+class SituationLine:
+    """A line affected by a traffic situation."""
+
+    gid: str | None
+    designation: str
+    name: str
+    background_color: str | None
+    text_color: str | None
+    affected_stop_point_gids: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class SituationStopPoint:
+    """A stop point affected by a traffic situation."""
+
+    gid: str | None
+    name: str
+    short_name: str | None
+    stop_area_gid: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class TrafficSituation:
+    """A normalized Störning v1 traffic situation."""
+
+    id: str
+    situation_number: str
+    title: str
+    description: str
+    severity: str | None
+    start_time: datetime | None
+    end_time: datetime | None
+    lines: tuple[SituationLine, ...]
+    journey_gids: tuple[str, ...]
+    stop_points: tuple[SituationStopPoint, ...]
+
+    @property
+    def level(self) -> str:
+        """Return the severity as info, warning, or severe."""
+        return severity_level(self.severity)
+
+    def is_active(self, now: datetime) -> bool:
+        """Return whether the situation is in effect at the given time."""
+        if self.start_time is not None and now < self.start_time:
+            return False
+        return self.end_time is None or now < self.end_time
+
+    def affects(self, departure: Departure) -> bool:
+        """Return whether the situation applies to a departure."""
+        if self.journey_gids:
+            return (
+                departure.journey_gid is not None
+                and departure.journey_gid in self.journey_gids
+            )
+        for line in self.lines:
+            if not line.gid or line.gid != departure.line_gid:
+                continue
+            if (
+                line.affected_stop_point_gids
+                and departure.stop_point_gid is not None
+                and departure.stop_point_gid
+                not in line.affected_stop_point_gids
+            ):
+                continue
+            return True
+        return False
+
+
+def severity_level(severity: str | None) -> str:
+    """Normalize a Störning v1 severity value."""
+    value = (severity or "").replace("_", "").replace("-", "").lower()
+    if value in _SEVERE_VALUES:
+        return LEVEL_SEVERE
+    if value in _WARNING_VALUES:
+        return LEVEL_WARNING
+    return LEVEL_INFO
+
+
 def _parse_datetime(value: str) -> datetime:
     """Parse an RFC 3339 timestamp."""
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def _parse_optional_datetime(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return _parse_datetime(value)
+    except ValueError:
+        return None
+
+
+def _optional_str(value: Any) -> str | None:
+    return str(value) if value not in (None, "") else None
+
+
+def _color(value: Any) -> str | None:
+    """Return a CSS hex color; Störning v1 omits the leading '#'."""
+    color = _optional_str(value)
+    if color and not color.startswith("#"):
+        return f"#{color}"
+    return color
+
+
+def _parse_situation_line(line: dict[str, Any]) -> SituationLine:
+    return SituationLine(
+        gid=_optional_str(line.get("gid")),
+        designation=str(line.get("designation") or line.get("name") or "?"),
+        name=str(line.get("name") or ""),
+        background_color=_color(line.get("backgroundColor")),
+        text_color=_color(line.get("textColor")),
+        affected_stop_point_gids=tuple(
+            str(gid) for gid in line.get("affectedStopPointGids") or () if gid
+        ),
+    )
+
+
+def _situation_id(number: str, item: dict[str, Any]) -> str:
+    """Return a stable, unique situation identifier.
+
+    Västtrafik reuses one situation number for several entries, for example
+    one per affected line, so the creation time is used to tell them apart.
+    """
+    source = str(item.get("creationTime") or item.get("title") or "")
+    if not source:
+        return number
+    return f"{number}-{sha256(source.encode()).hexdigest()[:8]}"
+
+
+def parse_traffic_situations(payload: Any) -> list[TrafficSituation]:
+    """Normalize a Störning v1 traffic situation list."""
+    if not isinstance(payload, list):
+        return []
+
+    situations: dict[str, TrafficSituation] = {}
+    for item in payload:
+        if not isinstance(item, dict):
+            continue
+        number = _optional_str(item.get("situationNumber"))
+        if number is None:
+            continue
+        situation_id = _situation_id(number, item)
+        if situation_id in situations:
+            continue
+
+        lines: dict[str, SituationLine] = {}
+        journey_gids: list[str] = []
+        raw_lines = list(item.get("affectedLines") or [])
+        for journey in item.get("affectedJourneys") or []:
+            if not isinstance(journey, dict):
+                continue
+            if journey.get("gid"):
+                journey_gids.append(str(journey["gid"]))
+            if isinstance(journey.get("line"), dict):
+                raw_lines.append(journey["line"])
+        for raw_line in raw_lines:
+            if not isinstance(raw_line, dict):
+                continue
+            line = _parse_situation_line(raw_line)
+            lines.setdefault(line.gid or line.designation, line)
+
+        situations[situation_id] = TrafficSituation(
+            id=situation_id,
+            situation_number=number,
+            title=str(item.get("title") or ""),
+            description=str(item.get("description") or ""),
+            severity=_optional_str(item.get("severity")),
+            start_time=_parse_optional_datetime(item.get("startTime")),
+            end_time=_parse_optional_datetime(item.get("endTime")),
+            lines=tuple(lines.values()),
+            journey_gids=tuple(dict.fromkeys(journey_gids)),
+            stop_points=tuple(
+                SituationStopPoint(
+                    gid=_optional_str(stop.get("gid")),
+                    name=str(
+                        stop.get("name") or stop.get("stopAreaName") or ""
+                    ),
+                    short_name=_optional_str(stop.get("shortName")),
+                    stop_area_gid=_optional_str(stop.get("stopAreaGid")),
+                )
+                for stop in item.get("affectedStopPoints") or []
+                if isinstance(stop, dict)
+            ),
+        )
+
+    return list(situations.values())
+
+
+def _line_sort_key(designation: str) -> tuple[int, int, str]:
+    if designation.isdigit():
+        return (0, int(designation), "")
+    return (1, 0, designation.lower())
+
+
+def sorted_line_designations(
+    situations: list[TrafficSituation],
+) -> list[str]:
+    """Return the unique line designations affected by situations."""
+    designations = {
+        line.designation
+        for situation in situations
+        for line in situation.lines
+    }
+    return sorted(designations, key=_line_sort_key)
+
+
+def situation_attributes(
+    situation: TrafficSituation,
+    platforms: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Serialize a situation for entity attributes and events.
+
+    ``platforms`` maps stop-point GIDs to platform names at this stop.
+    """
+    platforms = platforms or {}
+    lines = sorted(
+        situation.lines, key=lambda line: _line_sort_key(line.designation)
+    )
+    return {
+        "id": situation.id,
+        "situation_number": situation.situation_number,
+        "title": situation.title,
+        "description": situation.description,
+        "severity": situation.severity,
+        "level": situation.level,
+        "start": situation.start_time.isoformat()
+        if situation.start_time
+        else None,
+        "end": situation.end_time.isoformat() if situation.end_time else None,
+        "lines": list(dict.fromkeys(line.designation for line in lines)),
+        "line_details": [
+            {
+                "designation": line.designation,
+                "name": line.name,
+                "background_color": line.background_color,
+                "text_color": line.text_color,
+            }
+            for line in lines
+        ],
+        "platforms": sorted(
+            {
+                platforms[gid]
+                for gid in (
+                    *(stop.gid for stop in situation.stop_points),
+                    *(
+                        gid
+                        for line in situation.lines
+                        for gid in line.affected_stop_point_gids
+                    ),
+                )
+                if gid in platforms
+            }
+        ),
+    }
+
+
+def platforms_by_stop_point(departures: list[Departure]) -> dict[str, str]:
+    """Map stop-point GIDs to platform names seen in departures."""
+    return {
+        departure.stop_point_gid: departure.platform
+        for departure in departures
+        if departure.stop_point_gid and departure.platform
+    }
 
 
 def parse_departures(payload: dict[str, Any]) -> list[Departure]:
@@ -121,6 +407,9 @@ def parse_departures(payload: dict[str, Any]) -> list[Departure]:
                     if "isWheelchairAccessible" in item
                     else line.get("isWheelchairAccessible")
                 ),
+                line_gid=_optional_str(line.get("gid")),
+                journey_gid=_optional_str(journey.get("gid")),
+                stop_point_gid=_optional_str(stop_point.get("gid")),
             )
         )
 
@@ -191,11 +480,14 @@ class VasttrafikClient:
         return {"Authorization": f"Bearer {self._access_token}"}
 
     async def _async_get(
-        self, path: str, params: dict[str, str | int | bool]
-    ) -> dict[str, Any]:
+        self,
+        path: str,
+        params: dict[str, str | int | bool],
+        base_url: str = API_BASE_URL,
+    ) -> Any:
         try:
             async with self._session.get(
-                f"{API_BASE_URL}{path}",
+                f"{base_url}{path}",
                 headers=await self._async_headers(),
                 params=params,
             ) as response:
@@ -207,9 +499,13 @@ class VasttrafikClient:
                     raise VasttrafikAuthenticationError(
                         "Access token was rejected"
                     )
+                if response.status == 403:
+                    raise VasttrafikForbiddenError(
+                        "The application has no access to this API"
+                    )
                 response.raise_for_status()
                 return await response.json()
-        except VasttrafikAuthenticationError:
+        except (VasttrafikAuthenticationError, VasttrafikForbiddenError):
             raise
         except (ClientError, TimeoutError) as err:
             _LOGGER.error(
@@ -297,3 +593,14 @@ class VasttrafikClient:
             offset = next_offset
 
         return departures
+
+    async def async_get_stop_area_traffic_situations(
+        self, stop_gid: str
+    ) -> list[TrafficSituation]:
+        """Return current and planned traffic situations for a stop area."""
+        payload = await self._async_get(
+            f"/traffic-situations/stoparea/{stop_gid}",
+            {},
+            TRAFFIC_SITUATIONS_BASE_URL,
+        )
+        return parse_traffic_situations(payload)

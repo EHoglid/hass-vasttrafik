@@ -14,10 +14,18 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_URL
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import VasttrafikClient
-from .const import CONF_CLIENT_ID, CONF_CLIENT_SECRET, DOMAIN, PLATFORMS
+from .const import (
+    CONF_CLIENT_ID,
+    CONF_CLIENT_SECRET,
+    CONF_STOP_GID,
+    CONF_STOP_NAME,
+    DOMAIN,
+    PLATFORMS,
+)
 from .coordinator import VasttrafikCoordinator
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
@@ -25,6 +33,18 @@ CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 _LOGGER = logging.getLogger(__name__)
 
 type VasttrafikConfigEntry = ConfigEntry[VasttrafikCoordinator]
+
+
+def stop_device_info(entry: VasttrafikConfigEntry) -> dr.DeviceInfo:
+    """Return the shared device for a configured stop."""
+    return dr.DeviceInfo(
+        identifiers={(DOMAIN, entry.data[CONF_STOP_GID])},
+        name=entry.data[CONF_STOP_NAME],
+        manufacturer="Västtrafik",
+        model="Departure board",
+        entry_type=dr.DeviceEntryType.SERVICE,
+    )
+
 
 CARD_PATH = "/vasttrafik_timetable/vasttrafik-timetable-card.js"
 CARD_LOADER_PATH = "/vasttrafik_timetable/vasttrafik-timetable-card-loader.js"

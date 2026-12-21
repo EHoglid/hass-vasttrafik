@@ -21,6 +21,7 @@ from .const import (
     CONF_CLIENT_ID,
     CONF_CLIENT_SECRET,
     CONF_DIRECTION_GID,
+    CONF_INCLUDE_DISRUPTIONS,
     CONF_INCLUDE_OCCUPANCY,
     CONF_MAX_DEPARTURES_PER_LINE,
     CONF_PLATFORMS,
@@ -29,6 +30,7 @@ from .const import (
     CONF_STOP_NAME,
     CONF_TIME_SPAN,
     DEFAULT_API_LIMIT,
+    DEFAULT_INCLUDE_DISRUPTIONS,
     DEFAULT_MAX_DEPARTURES_PER_LINE,
     DEFAULT_TIME_SPAN,
     DOMAIN,
@@ -69,6 +71,12 @@ def _query_options_schema(defaults: dict[str, Any]) -> vol.Schema:
                 CONF_DIRECTION_GID,
                 default=defaults.get(CONF_DIRECTION_GID, ""),
             ): str,
+            vol.Optional(
+                CONF_INCLUDE_DISRUPTIONS,
+                default=defaults.get(
+                    CONF_INCLUDE_DISRUPTIONS, DEFAULT_INCLUDE_DISRUPTIONS
+                ),
+            ): bool,
         }
     )
 
@@ -81,6 +89,9 @@ def _validate_query_options(
     user_input.setdefault(CONF_PLATFORMS, "")
     user_input.setdefault(CONF_DIRECTION_GID, "")
     user_input.setdefault(CONF_INCLUDE_OCCUPANCY, False)
+    user_input.setdefault(
+        CONF_INCLUDE_DISRUPTIONS, DEFAULT_INCLUDE_DISRUPTIONS
+    )
     try:
         user_input[CONF_START_DATE_TIME] = (
             VasttrafikTimetableConfigFlow._validate_datetime(
