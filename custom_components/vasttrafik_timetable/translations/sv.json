@@ -4,7 +4,7 @@
     "step": {
       "user": {
         "title": "Anslut till Västtrafik",
-        "description": "Skapa en applikation med åtkomst till Planera Resa API v4 på developer.vasttrafik.se.",
+        "description": "Skapa en applikation med åtkomst till Planera Resa API v4 på developer.vasttrafik.se. Prenumerera även på Störning v1 för att visa trafikstörningar.",
         "data": {
           "client_id": "Klient-ID",
           "client_secret": "Klienthemlighet"
@@ -33,7 +33,8 @@
           "max_departures_per_line_and_direction": "Maximalt antal avgångar per linje och riktning",
           "api_limit": "Resultat per API-sida",
           "include_occupancy": "Inkludera beläggningsdata",
-          "direction_gid": "Riktningens hållplatsområdes-GID (valfritt)"
+          "direction_gid": "Riktningens hållplatsområdes-GID (valfritt)",
+          "include_disruptions": "Visa trafikstörningar (kräver Störning v1-API:t)"
         }
       },
       "reauth_confirm": {
@@ -58,6 +59,11 @@
     }
   },
   "entity": {
+    "binary_sensor": {
+      "disruption": {
+        "name": "Störning"
+      }
+    },
     "sensor": {
       "next_departure": {
         "name": "Nästa avgång"
@@ -65,6 +71,28 @@
       "minutes_until_departure": {
         "name": "Minuter till avgång"
       }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Avgångsinställningar",
+        "description": "Anpassa avgångssökningen för den här hållplatsen.",
+        "data": {
+          "start_date_time": "Startdatum och tid (RFC 3339, valfritt)",
+          "platforms": "Plattformar (kommaseparerade, valfritt)",
+          "time_span_in_minutes": "Tidsintervall i minuter",
+          "max_departures_per_line_and_direction": "Maximalt antal avgångar per linje och riktning",
+          "api_limit": "Resultat per API-sida",
+          "include_occupancy": "Inkludera beläggningsdata",
+          "direction_gid": "Riktningens hållplatsområdes-GID (valfritt)",
+          "include_disruptions": "Visa trafikstörningar (kräver Störning v1-API:t)"
+        }
+      }
+    },
+    "error": {
+      "invalid_datetime": "Ange ett giltigt datum och klockslag i RFC 3339-format.",
+      "invalid_stop_gid": "Ange ett 16-siffrigt GID för hållplatsområdet."
     }
   }
 }

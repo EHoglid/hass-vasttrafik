@@ -2,6 +2,7 @@
 testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "-ra"
+asyncio_mode = "auto"
 filterwarnings = [
 	"ignore:Inheritance class HomeAssistantApplication from web\\.Application is discouraged:DeprecationWarning",
 	"ignore:'asyncio\\.iscoroutinefunction' is deprecated and slated for removal in Python 3\\.16; use inspect\\.iscoroutinefunction\\(\\) instead:DeprecationWarning",

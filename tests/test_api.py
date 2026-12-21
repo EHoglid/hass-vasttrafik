@@ -3,7 +3,10 @@
 import asyncio
 import importlib.util
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
+
+import pytest
 
 API_PATH = (
     Path(__file__).parents[1]
@@ -35,7 +38,9 @@ def test_parse_departures() -> None:
             "results": [
                 {
                     "serviceJourney": {
+                        "gid": "9015014500600123",
                         "line": {
+                            "gid": "9011014500600000",
                             "name": "Spårvagn 6",
                             "designation": "6",
                             "backgroundColor": "#00f0da",
@@ -51,7 +56,10 @@ def test_parse_departures() -> None:
                     },
                     "plannedTime": "2026-09-16T14:00:00+02:00",
                     "estimatedTime": "2026-09-16T14:03:00+02:00",
-                    "stopPoint": {"platform": {"name": "B"}},
+                    "stopPoint": {
+                        "gid": "9022014004490002",
+                        "platform": {"name": "B"},
+                    },
                     "isCancelled": False,
                 }
             ]
@@ -60,6 +68,9 @@ def test_parse_departures() -> None:
 
     assert len(departures) == 1
     assert departures[0].line == "6"
+    assert departures[0].line_gid == "9011014500600000"
+    assert departures[0].journey_gid == "9015014500600123"
+    assert departures[0].stop_point_gid == "9022014004490002"
     assert departures[0].line_name == "Spårvagn 6"
     assert departures[0].line_background_color == "#00f0da"
     assert departures[0].line_foreground_color == "#00435c"
@@ -216,3 +227,237 @@ def test_get_departures_passes_configured_options() -> None:
         "directionGid": "9021014004490000",
         "includeOccupancy": True,
     }
+
+
+NOW = datetime(2026, 12, 21, 20, 0, tzinfo=UTC)
+
+
+def _departure(**overrides):
+    values = {
+        "line": "6",
+        "line_name": "Spårvagn 6",
+        "line_background_color": None,
+        "line_foreground_color": None,
+        "line_border_color": None,
+        "direction": "Kortedala",
+        "planned_time": NOW,
+        "estimated_time": NOW,
+        "platform": "A",
+        "cancelled": False,
+        "transport_mode": "tram",
+        "is_wheelchair_accessible": None,
+        "line_gid": "L6",
+        "journey_gid": "J1",
+        "stop_point_gid": "SP-A",
+    }
+    values.update(overrides)
+    return API.Departure(**values)
+
+
+def _situation(**overrides) -> dict:
+    situation = {
+        "situationNumber": "SIT-1",
+        "creationTime": "2026-12-21T17:55:00Z",
+        "title": "Spårarbete",
+        "description": "Linje 6 kör inte.",
+        "severity": "Severe",
+        "startTime": "2026-12-21T18:00:00Z",
+        "endTime": "2026-12-21T23:00:00Z",
+        "affectedStopPoints": [],
+        "affectedLines": [],
+        "affectedJourneys": [],
+    }
+    situation.update(overrides)
+    return situation
+
+
+def test_parse_traffic_situations_merges_lines_and_deduplicates() -> None:
+    """Collect lines from both affected lines and affected journeys."""
+    situations = API.parse_traffic_situations(
+        [
+            _situation(
+                affectedLines=[
+                    {
+                        "gid": "L6",
+                        "designation": "6",
+                        "backgroundColor": "00F0DA",
+                        "textColor": "#00435c",
+                        "affectedStopPointGids": ["SP-A"],
+                    }
+                ],
+                affectedJourneys=[
+                    {"gid": "J1", "line": {"gid": "L11", "designation": "11"}},
+                    {"gid": "J2", "line": {"gid": "L6", "designation": "6"}},
+                ],
+            ),
+            _situation(title="Duplicate"),
+            _situation(situationNumber=None),
+            _situation(
+                creationTime="2026-12-21T17:56:00Z",
+                title="Linje 86 är indragen",
+            ),
+        ]
+    )
+
+    assert len(situations) == 2
+    situation, same_number = situations
+    assert situation.title == "Spårarbete"
+    assert same_number.title == "Linje 86 är indragen"
+    assert situation.situation_number == same_number.situation_number
+    assert situation.id != same_number.id
+    assert situation.id.startswith("SIT-1-")
+    assert situation.level == API.LEVEL_SEVERE
+    assert situation.start_time == datetime(2026, 12, 21, 18, tzinfo=UTC)
+    assert [line.designation for line in situation.lines] == ["6", "11"]
+    assert situation.lines[0].affected_stop_point_gids == ("SP-A",)
+    assert situation.lines[0].background_color == "#00F0DA"
+    assert situation.lines[0].text_color == "#00435c"
+    assert situation.journey_gids == ("J1", "J2")
+    assert API.parse_traffic_situations({"unexpected": "object"}) == []
+
+
+@pytest.mark.parametrize(
+    ("severity", "level"),
+    [
+        ("slight", "info"),
+        ("Normal", "warning"),
+        ("VERY_SEVERE", "severe"),
+        (None, "info"),
+        ("something-new", "info"),
+    ],
+)
+def test_severity_level(severity, level) -> None:
+    """Map undocumented severities loosely, defaulting to info."""
+    assert API.severity_level(severity) == level
+
+
+def test_situation_is_active() -> None:
+    """Only situations within their validity window are active."""
+    (current,) = API.parse_traffic_situations([_situation()])
+    (upcoming,) = API.parse_traffic_situations(
+        [_situation(startTime="2026-12-21T21:00:00Z")]
+    )
+    (ended,) = API.parse_traffic_situations(
+        [_situation(endTime="2026-12-21T19:00:00Z")]
+    )
+    (open_ended,) = API.parse_traffic_situations([_situation(endTime=None)])
+
+    assert current.is_active(NOW)
+    assert not upcoming.is_active(NOW)
+    assert not ended.is_active(NOW)
+    assert open_ended.is_active(NOW)
+
+
+def test_line_situation_affects_matching_line_and_stop_point() -> None:
+    """Line situations respect the line's affected stop points."""
+    (situation,) = API.parse_traffic_situations(
+        [
+            _situation(
+                affectedLines=[
+                    {"gid": "L6", "affectedStopPointGids": ["SP-A"]}
+                ]
+            )
+        ]
+    )
+
+    assert situation.affects(_departure())
+    assert situation.affects(_departure(stop_point_gid=None))
+    assert not situation.affects(_departure(stop_point_gid="SP-B"))
+    assert not situation.affects(_departure(line_gid="L10"))
+
+
+def test_journey_situation_only_affects_listed_journeys() -> None:
+    """Journey situations do not mark every departure on the line."""
+    (situation,) = API.parse_traffic_situations(
+        [
+            _situation(
+                affectedLines=[{"gid": "L6"}],
+                affectedJourneys=[{"gid": "J1", "line": {"gid": "L6"}}],
+            )
+        ]
+    )
+
+    assert situation.affects(_departure(journey_gid="J1"))
+    assert not situation.affects(_departure(journey_gid="J2"))
+
+
+def test_situation_attributes_resolve_platforms_and_sort_lines() -> None:
+    """Expose lines and platforms at this stop for the card and events."""
+    (situation,) = API.parse_traffic_situations(
+        [
+            _situation(
+                affectedStopPoints=[{"gid": "SP-A"}, {"gid": "SP-OTHER"}],
+                affectedLines=[
+                    {"gid": "L11", "designation": "11"},
+                    {
+                        "gid": "L6",
+                        "designation": "6",
+                        "affectedStopPointGids": ["SP-C"],
+                    },
+                ],
+            )
+        ]
+    )
+    departures = [
+        _departure(stop_point_gid="SP-A", platform="A"),
+        _departure(stop_point_gid="SP-C", platform="C"),
+    ]
+
+    attributes = API.situation_attributes(
+        situation, API.platforms_by_stop_point(departures)
+    )
+
+    assert attributes["lines"] == ["6", "11"]
+    assert attributes["platforms"] == ["A", "C"]
+    assert attributes["level"] == "severe"
+    assert attributes["end"] == "2026-12-21T23:00:00+00:00"
+
+
+def test_get_traffic_situations_uses_storning_api() -> None:
+    """Request situations for the stop area from Störning v1."""
+
+    async def run_test() -> tuple[str, str, list]:
+        client = API.VasttrafikClient(None, "", "")
+        captured: dict = {}
+
+        async def fake_get(path, params, base_url=API.API_BASE_URL):
+            captured.update(path=path, base_url=base_url)
+            return [_situation()]
+
+        client._async_get = fake_get
+        situations = await client.async_get_stop_area_traffic_situations(
+            "9021014004490000"
+        )
+        return captured["path"], captured["base_url"], situations
+
+    path, base_url, situations = _run_async(run_test())
+
+    assert path == "/traffic-situations/stoparea/9021014004490000"
+    assert base_url == "https://ext-api.vasttrafik.se/ts/v1"
+    assert [item.situation_number for item in situations] == ["SIT-1"]
+
+
+def test_forbidden_response_raises_forbidden_error() -> None:
+    """Report a missing API subscription separately from other errors."""
+
+    class FakeResponse:
+        status = 403
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, traceback):
+            return False
+
+    class FakeSession:
+        def get(self, *args, **kwargs):
+            return FakeResponse()
+
+    async def run_test() -> None:
+        client = API.VasttrafikClient(FakeSession(), "", "")
+        client._access_token = "token"
+        client._expires_at = float("inf")
+        await client.async_get_stop_area_traffic_situations("example")
+
+    with pytest.raises(API.VasttrafikForbiddenError):
+        _run_async(run_test())

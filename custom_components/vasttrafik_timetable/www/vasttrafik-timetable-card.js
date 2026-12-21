@@ -16,6 +16,7 @@ class VasttrafikTimetableCard extends HTMLElement {
         this._tapTimer = null;
         this._held = false;
         this._pointerStart = null;
+        this._disruptionTap = null;
         this._setupActionHandlers();
     }
 
@@ -23,6 +24,19 @@ class VasttrafikTimetableCard extends HTMLElement {
     _setupActionHandlers() {
         this.addEventListener("pointerdown", (event) => {
             if (event.button !== undefined && event.button !== 0) {
+                return;
+            }
+            const disruptionTarget = event.composedPath().find((node) =>
+                node instanceof Element && node.hasAttribute("data-disruptions"),
+            );
+            if (disruptionTarget) {
+                // Disruption markers open their own dialog instead of the card action.
+                this._cancelPointer();
+                this._disruptionTap = {
+                    ids: disruptionTarget.getAttribute("data-disruptions"),
+                    x: event.clientX,
+                    y: event.clientY,
+                };
                 return;
             }
             this._held = false;
@@ -36,11 +50,12 @@ class VasttrafikTimetableCard extends HTMLElement {
             }
         });
         this.addEventListener("pointermove", (event) => {
+            const start = this._pointerStart || this._disruptionTap;
             if (
-                this._pointerStart &&
+                start &&
                 Math.hypot(
-                    event.clientX - this._pointerStart.x,
-                    event.clientY - this._pointerStart.y,
+                    event.clientX - start.x,
+                    event.clientY - start.y,
                 ) > 10
             ) {
                 this._cancelPointer();
@@ -49,6 +64,12 @@ class VasttrafikTimetableCard extends HTMLElement {
         this.addEventListener("pointercancel", () => this._cancelPointer());
         this.addEventListener("pointerleave", () => this._cancelPointer());
         this.addEventListener("pointerup", () => {
+            if (this._disruptionTap) {
+                const { ids } = this._disruptionTap;
+                this._cancelPointer();
+                this._openDisruptions(ids ? ids.split(" ") : []);
+                return;
+            }
             if (!this._pointerStart) {
                 return;
             }
@@ -89,6 +110,64 @@ class VasttrafikTimetableCard extends HTMLElement {
         this._holdTimer = null;
         this._held = false;
         this._pointerStart = null;
+        this._disruptionTap = null;
+    }
+
+    _situations() {
+        const entityId = this._entityId();
+        const situations = entityId && this._hass?.states[entityId]?.attributes?.situations;
+        return Array.isArray(situations) ? situations : [];
+    }
+
+    _openDisruptions(ids) {
+        const all = this._situations();
+        const selected = all.filter((situation) => ids.includes(String(situation.id)));
+        const situations = this._sortSituations(selected.length ? selected : all);
+        if (!situations.length) {
+            return;
+        }
+        const entityId = this._entityId();
+        const title = this._config?.title || this._hass.states[entityId]?.attributes.stop_name || "Västtrafik";
+        document.querySelector("vasttrafik-disruption-dialog")?.remove();
+        const dialog = document.createElement("vasttrafik-disruption-dialog");
+        document.body.append(dialog);
+        dialog.show(this, title, situations);
+    }
+
+    _levelRank(level) {
+        return { severe: 2, warning: 1 }[level] || 0;
+    }
+
+    _sortSituations(situations) {
+        return [...situations].sort((first, second) =>
+            this._levelRank(second.level) - this._levelRank(first.level),
+        );
+    }
+
+    _maxLevel(situations) {
+        return situations.reduce(
+            (max, situation) => this._levelRank(situation.level) > this._levelRank(max) ? situation.level : max,
+            "info",
+        );
+    }
+
+    _levelIcon(level) {
+        return {
+            severe: "mdi:alert-octagon",
+            warning: "mdi:alert",
+        }[level] || "mdi:information";
+    }
+
+    _relevantSituations(situations, lineFilter, platformFilter) {
+        return situations.filter((situation) => {
+            const lines = Array.isArray(situation.lines) ? situation.lines : [];
+            const platforms = Array.isArray(situation.platforms) ? situation.platforms : [];
+            const lineMatches = lineFilter.length === 0 || lines.length === 0 ||
+                lines.some((line) => lineFilter.includes(String(line).toLowerCase().trim()));
+            const platformMatches = platformFilter.length === 0 || platforms.length === 0 ||
+                platforms.some((platform) => platformFilter.includes(String(platform).toLowerCase().trim()));
+            return lineMatches && platformMatches;
+        });
     }
 
     _actionConfig(name) {
@@ -229,6 +308,13 @@ class VasttrafikTimetableCard extends HTMLElement {
             noDepartures: swedish ? "Inga kommande avgångar." : "No upcoming departures.",
             wheelchair: swedish ? "Visa rullstolsikon" : "Show wheelchair icon",
             platforms: swedish ? "Lägen att visa" : "Platforms to show",
+            disruptions: swedish ? "Störningar" : "Disruptions",
+            disruptionCount: swedish ? "störningar" : "disruptions",
+            close: swedish ? "Stäng" : "Close",
+            validFrom: swedish ? "Gäller från" : "Valid from",
+            validUntil: swedish ? "Gäller till" : "Valid until",
+            valid: swedish ? "Gäller" : "Valid",
+            affectedPlatforms: swedish ? "Berörda lägen" : "Affected platforms",
         };
         return labels[key];
     }
@@ -337,8 +423,23 @@ class VasttrafikTimetableCard extends HTMLElement {
                 return platformFilter.includes(platform);
             });
         const groups = this._groupDepartures(filteredDepartures);
+        const showDisruptions = this._config?.show_disruptions !== false;
+        const disruptionFooter = this._config?.disruption_display === "footer";
+        const situations = showDisruptions
+            ? this._relevantSituations(this._situations(), lineFilter, platformFilter)
+            : [];
+        const situationsById = new Map(situations.map((situation) => [
+            String(situation.id),
+            situation,
+        ]));
+        const disruptionChip = situations.length && !disruptionFooter
+            ? `<span class="disruption-chip level-${this._maxLevel(situations)}" data-disruptions="" title="${this._escapeAttribute(this._text("disruptions"))}" aria-label="${situations.length} ${this._escapeAttribute(this._text("disruptionCount"))}"><ha-icon icon="${this._levelIcon(this._maxLevel(situations))}"></ha-icon>${situations.length}</span>`
+            : "";
         const pageCount = Math.max(1, Math.ceil(groups.length / rowsPerPage));
         const elapsed = (Date.now() - this._pageStartedAt) / 1000;
+        const footer = disruptionFooter && situations.length
+            ? this._footerHtml(this._sortSituations(situations), Math.floor(elapsed / pageSeconds))
+            : "";
         const pageIndex = Math.floor(elapsed / pageSeconds) % pageCount;
         const progress = pageCount === 1
             ? 1
@@ -362,9 +463,18 @@ class VasttrafikTimetableCard extends HTMLElement {
                 .header { padding: 8px 16px 6px; font-size: 26px; font-weight: 700; }
                 .columns, .departure { display: grid; grid-template-columns: 24px 48px minmax(0, 1fr) 78px 78px 64px; gap: 8px; align-items: center; }
                 .columns { padding: 8px 16px 6px; color: var(--secondary-text-color, #5f6368); font-weight: 700; font-size: 12px; }
-                .columns .stop-title { justify-self: start; align-self: center; color: var(--primary-text-color, #212121); font-size: 26px; line-height: 1; }
+                .columns .stop-title { grid-column: 1 / 4; justify-self: stretch; align-self: center; display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--primary-text-color, #212121); font-size: 26px; line-height: 1; }
+                .columns .stop-name { overflow: hidden; text-overflow: ellipsis; }
                 .columns span { white-space: nowrap; }
-                .columns span:nth-child(n + 4) { justify-self: center; text-align: center; }
+                .columns .col { justify-self: center; text-align: center; }
+                .disruption-chip { --level-color: var(--info-color, #039be5); align-items: center; background: color-mix(in srgb, var(--level-color) 16%, transparent); border-radius: 12px; color: var(--level-color); cursor: pointer; display: inline-flex; flex: none; font-size: 13px; font-weight: 700; gap: 3px; line-height: 1; padding: 3px 8px 3px 5px; }
+                .disruption-chip ha-icon { --mdc-icon-size: 16px; }
+                .destination-main { align-items: center; display: flex; gap: 4px; min-width: 0; }
+                .destination-main strong { flex: 1 1 auto; min-width: 0; }
+                .disruption-icon { --level-color: var(--info-color, #039be5); color: var(--level-color); cursor: pointer; display: inline-flex; flex: none; margin: -6px -2px -6px -6px; padding: 6px 2px 6px 6px; }
+                .disruption-icon ha-icon { --mdc-icon-size: 18px; }
+                .disruption-chip.level-warning, .disruption-icon.level-warning { --level-color: var(--warning-color, #ffa600); }
+                .disruption-chip.level-severe, .disruption-icon.level-severe { --level-color: var(--error-color, #db4437); }
                 .departure { min-height: 84px; padding: 9px 16px; border-top: 1px solid var(--divider-color, #d7d9dc); box-sizing: border-box; }
                 .mode { color: var(--secondary-text-color, #5f6368); text-align: center; }
                 .mode ha-icon { --mdc-icon-size: 20px; }
@@ -382,6 +492,27 @@ class VasttrafikTimetableCard extends HTMLElement {
                 .page-progress { background: var(--secondary-background-color, var(--divider-color, #d7d9dc)); border: 2px solid var(--primary-text-color, #212121); border-radius: 8px; box-sizing: border-box; display: block; flex: 0 0 128px; height: 12px; overflow: hidden; width: 128px; }
                 .page-progress-fill { background: var(--primary-color, #03a9f4); display: block; height: 100%; transition: width 0.9s linear; width: 0; }
                 .dot { border: 2px solid var(--primary-text-color, #212121); border-radius: 50%; box-sizing: border-box; height: 10px; width: 10px; }
+                .disruption-footer { --level-color: #0277bd; align-items: center; background: #f1f8fd; border-radius: 8px; color: #111418; cursor: pointer; display: flex; flex: none; gap: 10px; margin: 0 8px 8px; min-height: 44px; overflow: hidden; padding: 6px 12px 6px 8px; box-sizing: border-box; }
+                .disruption-footer.level-warning { --level-color: #e65100; background: #fff8ec; }
+                .disruption-footer.level-severe { --level-color: #c62828; background: #fff3f2; }
+                .footer-indicator { align-items: center; align-self: stretch; display: flex; flex: none; flex-direction: column; gap: 3px; justify-content: center; width: 6px; }
+                .footer-indicator span { background: rgba(17, 20, 24, 0.25); border-radius: 3px; height: 6px; transition: height 0.3s; width: 6px; }
+                .footer-indicator span.active { background: var(--level-color); height: 14px; }
+                .footer-indicator.count { color: rgba(17, 20, 24, 0.6); font-size: 10px; font-weight: 700; line-height: 1.1; text-align: center; width: auto; }
+                .footer-message { align-items: center; display: flex; flex: 1 1 auto; gap: 8px; min-width: 0; }
+                .footer-message.enter { animation: footer-enter 0.4s ease-out; }
+                @keyframes footer-enter { from { opacity: 0; transform: translateY(100%); } to { opacity: 1; transform: translateY(0); } }
+                .footer-message > ha-icon { color: var(--level-color); flex: none; --mdc-icon-size: 26px; }
+                .footer-lines { display: flex; flex: none; gap: 4px; }
+                .footer-line { background: var(--line-background); border: 2px solid var(--line-foreground); border-radius: 4px; color: var(--line-foreground); font-size: 14px; font-weight: 800; line-height: 1.2; min-width: 26px; padding: 1px 4px; text-align: center; }
+                .footer-title { flex: 1 1 auto; font-size: 16px; font-weight: 700; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+                ha-card.xs .disruption-footer { gap: 6px; margin: 0 6px 6px; min-height: 32px; padding: 3px 8px 3px 6px; }
+                ha-card.xs .footer-message > ha-icon { --mdc-icon-size: 20px; }
+                ha-card.xs .footer-line { font-size: 12px; }
+                ha-card.xs .footer-title { font-size: 13px; }
+                ha-card.l .footer-title, ha-card.xl .footer-title { font-size: 20px; }
+                ha-card.l .footer-line, ha-card.xl .footer-line { font-size: 17px; }
+                ha-card.l .footer-message > ha-icon, ha-card.xl .footer-message > ha-icon { --mdc-icon-size: 30px; }
                 @media (max-width: 500px) { .columns, .departure { grid-template-columns: 22px 42px minmax(0, 1fr) 66px 66px 54px; gap: 5px; } .departure { padding: 8px 12px; } .columns { padding-left: 12px; padding-right: 12px; } .columns .stop-title { font-size: 22px; } .header { display: none; } .destination strong { font-size: 14px; } ha-card.without-then .columns, ha-card.without-then .departure { grid-template-columns: 22px 42px minmax(0, 1fr) 66px 54px; } }
                 ha-card.xs .header, ha-card.s .header, ha-card.m .header, ha-card.l .header, ha-card.xl .header { display: none; }
                 ha-card.xs .columns .stop-title { font-size: 20px; }
@@ -441,14 +572,15 @@ class VasttrafikTimetableCard extends HTMLElement {
             </style>
     <ha-card class="${cardSize} ${showDepartureAfter ? "with-then" : "without-then"} ${["tap_action", "hold_action", "double_tap_action"].some((name) => this._hasAction(name)) ? "actionable" : ""}">
         <div class="header">${this._escape(title)}</div>
-        <div class="columns"><span class="stop-title">${this._escape(title)}</span><span></span><span></span><span>${this._text("next")}</span>${showDepartureAfter ? `<span>${this._text("then")}</span>` : ""}<span>${this._text("platform")}</span></div>
-                <div class="departures">${pageGroups.map((group) => this._row(group, cardSize, showDepartureAfter, showWheelchair)).join("") || `<div class="empty">${this._text("noDepartures")}</div>`}</div>
+        <div class="columns"><span class="stop-title"><span class="stop-name">${this._escape(title)}</span>${disruptionChip}</span><span class="col">${this._text("next")}</span>${showDepartureAfter ? `<span class="col">${this._text("then")}</span>` : ""}<span class="col">${this._text("platform")}</span></div>
+                <div class="departures">${pageGroups.map((group) => this._row(group, cardSize, showDepartureAfter, showWheelchair, situationsById)).join("") || `<div class="empty">${this._text("noDepartures")}</div>`}</div>
                 ${pageCount > 1 ? `<div class="pager" aria-label="${this._text("page")} ${pageIndex + 1} / ${pageCount}">
                     <span>${this._text("page")} ${pageIndex + 1} / ${pageCount}</span>
                     ${Array.from({ length: pageCount }, (_, index) => index === pageIndex
             ? `<span class="page-progress"><span class="page-progress-fill" style="width:${progress * 100}%"></span></span>`
             : `<span class="dot"></span>`).join("")}
                 </div>` : ""}
+                ${footer}
       </ha-card>
     `;
         const card = this.shadowRoot.querySelector("ha-card");
@@ -464,7 +596,7 @@ class VasttrafikTimetableCard extends HTMLElement {
                     return;
                 }
 
-                const chromeHeight = [".header", ".columns", ".pager"].reduce(
+                const chromeHeight = [".header", ".columns", ".pager", ".disruption-footer"].reduce(
                     (height, selector) => {
                         const element = this.shadowRoot.querySelector(selector);
                         return height + (element?.getBoundingClientRect().height || 0);
@@ -479,12 +611,19 @@ class VasttrafikTimetableCard extends HTMLElement {
         }
     }
 
-    _row(group, cardSize, showDepartureAfter, showWheelchair) {
+    _row(group, cardSize, showDepartureAfter, showWheelchair, situationsById = new Map()) {
         const departure = group[0];
         const background = this._color(departure.line_background_color, "#555555");
         const foreground = this._color(departure.line_foreground_color, "#ffffff");
         const border = this._color(departure.line_border_color, background);
         const times = group.slice(0, showDepartureAfter ? 2 : 1);
+        const rowSituations = [...new Set(times.flatMap((item) =>
+            Array.isArray(item.situation_ids) ? item.situation_ids.map(String) : [],
+        ))].map((id) => situationsById.get(id)).filter(Boolean);
+        const rowLevel = this._maxLevel(rowSituations);
+        const disruptionIcon = rowSituations.length
+            ? `<span class="disruption-icon level-${rowLevel}" data-disruptions="${this._escapeAttribute(rowSituations.map((situation) => situation.id).join(" "))}" title="${this._escapeAttribute(rowSituations.map((situation) => situation.title).join("\n"))}"><ha-icon icon="${this._levelIcon(rowLevel)}"></ha-icon></span>`
+            : "";
         const direction = String(departure.direction || "");
         const via = direction.includes(" via ")
             ? `<small>${this._escape(direction.split(" via ")[1])}</small>`
@@ -515,7 +654,7 @@ class VasttrafikTimetableCard extends HTMLElement {
         return `<div class="departure">
             <div class="mode"><ha-icon icon="${modeIcon}"></ha-icon></div>
       <div class="line" style="--line-background:${background};--line-foreground:${foreground};--line-border:${border}">${this._escape(departure.line)}</div>
-            <div class="destination"><strong>${this._escape(direction.split(" via ")[0])}</strong>${via}</div>
+            <div class="destination"><div class="destination-main">${disruptionIcon}<strong>${this._escape(direction.split(" via ")[0])}</strong></div>${via}</div>
       ${timeCells.join("")}
       <div class="platform">${this._escape(departure.platform || "-")}</div>
     </div>`;
@@ -532,6 +671,149 @@ class VasttrafikTimetableCard extends HTMLElement {
         element.textContent = String(value ?? "");
         return element.innerHTML;
     }
+
+    _escapeAttribute(value) {
+        return String(value ?? "").replace(/[&<>"']/g, (character) => ({
+            "&": "&amp;",
+            "<": "&lt;",
+            ">": "&gt;",
+            '"': "&quot;",
+            "'": "&#39;",
+        })[character]);
+    }
+
+    _formatDateTime(value) {
+        return new Intl.DateTimeFormat(this._language(), {
+            day: "numeric",
+            month: "short",
+            hour: "2-digit",
+            minute: "2-digit",
+            hour12: false,
+        }).format(new Date(value));
+    }
+
+    _validity(situation) {
+        const start = situation.start && !Number.isNaN(Date.parse(situation.start)) ? situation.start : null;
+        const end = situation.end && !Number.isNaN(Date.parse(situation.end)) ? situation.end : null;
+        if (start && end) {
+            return `${this._text("valid")} ${this._formatDateTime(start)} – ${this._formatDateTime(end)}`;
+        }
+        if (start) {
+            return `${this._text("validFrom")} ${this._formatDateTime(start)}`;
+        }
+        if (end) {
+            return `${this._text("validUntil")} ${this._formatDateTime(end)}`;
+        }
+        return "";
+    }
+
+    _footerHtml(situations, step) {
+        const index = step % situations.length;
+        const situation = situations[index];
+        const level = ["severe", "warning"].includes(situation.level) ? situation.level : "info";
+        // Animate only when the shown message changes, not on every 1 s re-render.
+        const key = `${situation.id}|${situations.length}`;
+        const enter = this._footerKey !== undefined && this._footerKey !== key && situations.length > 1;
+        this._footerKey = key;
+        const lines = (Array.isArray(situation.line_details) ? situation.line_details : []).map((line) => {
+            const background = this._color(line.background_color, "#555555");
+            const foreground = this._color(line.text_color, "#ffffff");
+            return `<span class="footer-line" style="--line-background:${background};--line-foreground:${foreground}">${this._escape(line.designation)}</span>`;
+        }).join("");
+        const indicator = situations.length <= 1
+            ? ""
+            : situations.length <= 5
+                ? `<div class="footer-indicator">${situations.map((_, dot) => `<span${dot === index ? ' class="active"' : ""}></span>`).join("")}</div>`
+                : `<div class="footer-indicator count">${index + 1}<br>${situations.length}</div>`;
+        return `<div class="disruption-footer level-${level}" data-disruptions="" role="button" aria-label="${this._escapeAttribute(`${this._text("disruptions")} ${index + 1} / ${situations.length}: ${situation.title}`)}">
+            ${indicator}
+            <div class="footer-message${enter ? " enter" : ""}">
+                <ha-icon icon="${this._levelIcon(level)}"></ha-icon>
+                ${lines ? `<span class="footer-lines">${lines}</span>` : ""}
+                <span class="footer-title">${this._escape(situation.title)}</span>
+            </div>
+        </div>`;
+    }
+
+    _situationHtml(situation) {
+        const level = ["severe", "warning"].includes(situation.level) ? situation.level : "info";
+        const lines = (Array.isArray(situation.line_details) ? situation.line_details : []).map((line) => {
+            const background = this._color(line.background_color, "#555555");
+            const foreground = this._color(line.text_color, "#ffffff");
+            return `<span class="line-badge" style="--line-background:${background};--line-foreground:${foreground}">${this._escape(line.designation)}</span>`;
+        }).join("");
+        const platforms = Array.isArray(situation.platforms) && situation.platforms.length
+            ? `<div class="platforms">${this._text("affectedPlatforms")}: ${this._escape(situation.platforms.join(", "))}</div>`
+            : "";
+        const validity = this._validity(situation);
+        return `<article class="situation level-${level}">
+            <div class="situation-head"><ha-icon icon="${this._levelIcon(level)}"></ha-icon><h3>${this._escape(situation.title)}</h3></div>
+            ${validity ? `<div class="validity">${this._escape(validity)}</div>` : ""}
+            ${lines ? `<div class="lines">${lines}</div>` : ""}
+            ${situation.description ? `<p class="description">${this._escape(situation.description)}</p>` : ""}
+            ${platforms}
+        </article>`;
+    }
+}
+
+class VasttrafikDisruptionDialog extends HTMLElement {
+    constructor() {
+        super();
+        this.attachShadow({ mode: "open" });
+    }
+
+    show(card, title, situations) {
+        this.shadowRoot.innerHTML = `
+            <style>
+                dialog { background: var(--ha-card-background, var(--card-background-color, #fff)); border: none; border-radius: var(--ha-dialog-border-radius, 24px); box-sizing: border-box; color: var(--primary-text-color, #212121); font-family: var(--ha-font-family-body, Roboto, sans-serif); max-height: calc(100vh - 48px); max-width: 560px; padding: 0; width: calc(100vw - 32px); }
+                dialog::backdrop { background: rgba(0, 0, 0, 0.5); }
+                header { align-items: center; display: flex; gap: 8px; padding: 16px 12px 8px 24px; }
+                h2 { flex: 1; font-size: 22px; font-weight: 500; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+                button { align-items: center; background: none; border: none; border-radius: 50%; color: var(--secondary-text-color, #5f6368); cursor: pointer; display: flex; height: 40px; justify-content: center; padding: 0; width: 40px; }
+                button:hover, button:focus-visible { background: var(--secondary-background-color, rgba(0, 0, 0, 0.06)); }
+                .list { display: flex; flex-direction: column; gap: 12px; padding: 8px 24px 24px; }
+                .situation { --level-color: var(--info-color, #039be5); border-left: 4px solid var(--level-color); border-radius: 4px; background: var(--secondary-background-color, rgba(0, 0, 0, 0.04)); padding: 12px 14px; }
+                .level-warning { --level-color: var(--warning-color, #ffa600); }
+                .level-severe { --level-color: var(--error-color, #db4437); }
+                .situation-head { align-items: flex-start; display: flex; gap: 8px; }
+                .situation-head ha-icon { color: var(--level-color); flex: none; --mdc-icon-size: 22px; }
+                h3 { font-size: 16px; font-weight: 600; line-height: 22px; margin: 0; }
+                .validity, .platforms { color: var(--secondary-text-color, #5f6368); font-size: 13px; margin-top: 6px; }
+                .lines { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
+                .line-badge { background: var(--line-background); border-radius: 4px; color: var(--line-foreground); font-size: 13px; font-weight: 800; min-width: 22px; padding: 2px 6px; text-align: center; }
+                .description { font-size: 14px; line-height: 1.45; margin: 8px 0 0; white-space: pre-line; }
+            </style>
+            <dialog aria-labelledby="title">
+                <header>
+                    <h2 id="title">${card._escape(card._text("disruptions"))} · ${card._escape(title)}</h2>
+                    <button type="button" aria-label="${card._escapeAttribute(card._text("close"))}"><ha-icon icon="mdi:close"></ha-icon></button>
+                </header>
+                <div class="list">${situations.map((situation) => card._situationHtml(situation)).join("")}</div>
+            </dialog>
+        `;
+        const dialog = this.shadowRoot.querySelector("dialog");
+        this.shadowRoot.querySelector("button").addEventListener("click", () => dialog.close());
+        dialog.addEventListener("click", (event) => {
+            if (event.target === dialog) {
+                dialog.close();
+            }
+        });
+        // Home Assistant's global key handling can swallow the native Escape cancel.
+        dialog.addEventListener("keydown", (event) => {
+            if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                dialog.close();
+            }
+        });
+        dialog.addEventListener("close", () => this.remove());
+        dialog.showModal();
+        this.shadowRoot.querySelector("button").focus();
+    }
+}
+
+if (!customElements.get("vasttrafik-disruption-dialog")) {
+    customElements.define("vasttrafik-disruption-dialog", VasttrafikDisruptionDialog);
 }
 
 if (!customElements.get("vasttrafik-timetable-card")) {
@@ -571,8 +853,15 @@ class VasttrafikTimetableCardEditor extends HTMLElement {
                 show_departure_after_helper: "Visar kolumnen Därefter",
                 show_wheelchair_accessible: "Visa rullstolsikon",
                 show_wheelchair_accessible_helper: "Markerar tillgänglighetsanpassade avgångar",
+                show_disruptions: "Visa störningar",
+                show_disruptions_helper: "Markerar störda avgångar; tryck på ikonen för detaljer",
                 appearance: "Utseende",
                 size: "Kortstorlek",
+                disruption_display: "Visa störningar som",
+                more_options: "Fler inställningar",
+                disruption_display_helper: "Sidfoten roterar meddelandena; tryck för detaljer",
+                disruption_display_header: "Ikon vid hållplatsnamnet",
+                disruption_display_footer: "Sidfot med meddelanden",
                 page_seconds: "Sekunder per sida",
                 interactions: "Interaktioner",
                 tap_action: "Åtgärd vid tryck",
@@ -592,8 +881,15 @@ class VasttrafikTimetableCardEditor extends HTMLElement {
                 show_departure_after_helper: "Adds a Then column",
                 show_wheelchair_accessible: "Show wheelchair icon",
                 show_wheelchair_accessible_helper: "Marks wheelchair-accessible departures",
+                show_disruptions: "Show disruptions",
+                show_disruptions_helper: "Marks disrupted departures; tap the icon for details",
                 appearance: "Appearance",
                 size: "Card size",
+                disruption_display: "Show disruptions as",
+                more_options: "More options",
+                disruption_display_helper: "The footer rotates through messages; tap for details",
+                disruption_display_header: "Icon next to the stop name",
+                disruption_display_footer: "Footer with messages",
                 page_seconds: "Seconds per page",
                 interactions: "Interactions",
                 tap_action: "Tap behavior",
@@ -603,6 +899,7 @@ class VasttrafikTimetableCardEditor extends HTMLElement {
     }
 
     _sections() {
+        const labels = this._labels();
         return [
             {
                 key: "departures",
@@ -614,6 +911,21 @@ class VasttrafikTimetableCardEditor extends HTMLElement {
                 toggles: [
                     { name: "show_departure_after", icon: "mdi:clock-time-four-outline" },
                     { name: "show_wheelchair_accessible", icon: "mdi:wheelchair-accessibility" },
+                    { name: "show_disruptions", icon: "mdi:alert-outline", details: [
+                        {
+                            name: "disruption_display",
+                            required: true,
+                            selector: {
+                                select: {
+                                    mode: "dropdown",
+                                    options: [
+                                        { value: "header", label: labels.disruption_display_header },
+                                        { value: "footer", label: labels.disruption_display_footer },
+                                    ],
+                                },
+                            },
+                        },
+                    ] },
                 ],
             },
             {
@@ -699,7 +1011,28 @@ class VasttrafikTimetableCardEditor extends HTMLElement {
                     padding: 8px 16px;
                     box-sizing: border-box;
                 }
-                .toggle-row + .toggle-row { border-top: 1px solid var(--divider-color); }
+                .toggle-item + .toggle-item { border-top: 1px solid var(--divider-color); }
+                .toggle-expand {
+                    align-items: center;
+                    background: none;
+                    border: 0;
+                    border-radius: 50%;
+                    color: var(--secondary-text-color);
+                    cursor: pointer;
+                    display: flex;
+                    flex: none;
+                    height: 40px;
+                    justify-content: center;
+                    margin: 0 -8px 0 -4px;
+                    padding: 0;
+                    width: 40px;
+                }
+                .toggle-expand:is(button):hover { background: rgba(var(--rgb-primary-text-color, 0, 0, 0), 0.06); }
+                .toggle-expand:focus-visible { outline: 2px solid var(--primary-color); }
+                .toggle-expand ha-icon { transition: transform 0.2s ease; }
+                .toggle-expand[aria-expanded="true"] ha-icon { transform: rotate(180deg); }
+                .toggle-details { display: block; padding: 0 16px 16px 72px; }
+                .toggle-details[hidden] { display: none; }
                 .toggle-icon {
                     align-items: center;
                     background: rgba(var(--rgb-primary-color, 3, 169, 244), 0.15);
@@ -748,6 +1081,7 @@ class VasttrafikTimetableCardEditor extends HTMLElement {
         this._panels = [];
         this._forms = [this._topForm];
         this._toggles = [];
+        this._expanded = this._expanded || new Set();
         for (const section of this._sections()) {
             const panel = document.createElement("ha-expansion-panel");
             panel.outlined = true;
@@ -765,7 +1099,10 @@ class VasttrafikTimetableCardEditor extends HTMLElement {
             if (section.toggles) {
                 const list = document.createElement("div");
                 list.className = "toggles";
+                const hasDetails = section.toggles.some((toggle) => toggle.details);
                 for (const toggle of section.toggles) {
+                    const item = document.createElement("div");
+                    item.className = "toggle-item";
                     const row = document.createElement("div");
                     row.className = "toggle-row";
                     row.innerHTML = `
@@ -775,20 +1112,43 @@ class VasttrafikTimetableCardEditor extends HTMLElement {
                             <div class="toggle-description"></div>
                         </div>
                         <ha-switch></ha-switch>
+                        ${toggle.details
+                            ? '<button class="toggle-expand" type="button" aria-expanded="false"><ha-icon icon="mdi:chevron-down"></ha-icon></button>'
+                            : hasDetails ? '<span class="toggle-expand" aria-hidden="true"></span>' : ""}
                     `;
                     const toggleSwitch = row.querySelector("ha-switch");
                     toggleSwitch.addEventListener("change", (event) => {
                         event.stopPropagation();
                         this._updateConfig({ [toggle.name]: toggleSwitch.checked });
                     });
+                    const expandButton = row.querySelector("button.toggle-expand");
+                    let detailsForm = null;
+                    if (toggle.details) {
+                        detailsForm = this._createForm(toggle.details);
+                        detailsForm.className = "toggle-details";
+                        this._forms.push(detailsForm);
+                        expandButton.addEventListener("click", (event) => {
+                            event.stopPropagation();
+                            if (this._expanded.has(toggle.name)) {
+                                this._expanded.delete(toggle.name);
+                            } else {
+                                this._expanded.add(toggle.name);
+                            }
+                            this._render();
+                        });
+                    }
                     row.addEventListener("click", (event) => {
                         if (event.composedPath().includes(toggleSwitch)) {
                             return;
                         }
                         this._updateConfig({ [toggle.name]: !toggleSwitch.checked });
                     });
-                    list.append(row);
-                    this._toggles.push({ ...toggle, row, toggleSwitch });
+                    item.append(row);
+                    if (detailsForm) {
+                        item.append(detailsForm);
+                    }
+                    list.append(item);
+                    this._toggles.push({ ...toggle, row, toggleSwitch, expandButton, detailsForm });
                 }
                 content.append(list);
             }
@@ -809,6 +1169,8 @@ class VasttrafikTimetableCardEditor extends HTMLElement {
         const data = {
             show_departure_after: true,
             show_wheelchair_accessible: false,
+            show_disruptions: true,
+            disruption_display: "header",
             page_seconds: 5,
             ...this._config,
             entity: this._config.entity || Object.keys(this._hass.states).find((entityId) =>
@@ -826,10 +1188,17 @@ class VasttrafikTimetableCardEditor extends HTMLElement {
         for (const { panel, key } of this._panels) {
             panel.header = labels[key];
         }
-        for (const { name, row, toggleSwitch } of this._toggles) {
+        for (const { name, row, toggleSwitch, expandButton, detailsForm } of this._toggles) {
             row.querySelector(".toggle-title").textContent = labels[name];
             row.querySelector(".toggle-description").textContent = labels[`${name}_helper`];
             toggleSwitch.checked = data[name] === true;
+            if (expandButton) {
+                const expanded = this._expanded.has(name);
+                expandButton.setAttribute("aria-expanded", String(expanded));
+                expandButton.setAttribute("aria-label", labels.more_options);
+                expandButton.title = labels.more_options;
+                detailsForm.hidden = !expanded;
+            }
         }
     }
 
