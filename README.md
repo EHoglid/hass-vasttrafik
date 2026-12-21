@@ -14,7 +14,7 @@ fetches the configured time window with pagination, and refreshes once per
 minute.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/EHoglid/hass-vasttrafik/master/docs/images/card.png" alt="Västtrafik departure board card showing grouped departures with line colors, next and then times, and platforms" width="500">
+  <img src="https://raw.githubusercontent.com/EHoglid/hass-vasttrafik/master/docs/images/card.png" alt="Västtrafik departure board card showing departures with line colors, next and then times, platforms, disruption icons and a footer with the most severe disruption" width="500">
 </p>
 
 The Västtrafik name and logo are trademarks of Västtrafik and are used only to
@@ -220,6 +220,18 @@ double_tap_action:
   action: none
 ```
 
+### Disruptions on the card
+
+With `disruption_display: header`, a chip next to the stop name shows the
+number of disruptions in the most severe colour. With `footer`, the messages
+rotate below the departures instead (see the screenshot at the top). Either way,
+tapping opens a dialog with the details of each disruption.
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/EHoglid/hass-vasttrafik/master/docs/images/card-header-mode.png" alt="Card in header mode with a disruption count chip next to the stop name and icons on affected departures" width="380">
+  <img src="https://raw.githubusercontent.com/EHoglid/hass-vasttrafik/master/docs/images/disruption-dialog.png" alt="Disruption dialog listing each disruption with severity, validity, affected lines, description and platforms" width="300">
+</p>
+
 ### Visual editor
 
 All settings are also available in the visual card editor. They're grouped into
@@ -231,7 +243,7 @@ live preview next to them.
 </p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/EHoglid/hass-vasttrafik/master/docs/images/editor-departures.png" alt="Departures section with line and platform filters and switches for the Then column and wheelchair icon" width="380">
+  <img src="https://raw.githubusercontent.com/EHoglid/hass-vasttrafik/master/docs/images/editor-departures.png" alt="Departures section with line and platform filters, switches for the Then column, wheelchair icon and disruptions, and the expanded Show disruptions as option" width="380">
   <img src="https://raw.githubusercontent.com/EHoglid/hass-vasttrafik/master/docs/images/editor-interactions.png" alt="Interactions section with tap, hold and double tap behavior pickers" width="380">
 </p>
 
