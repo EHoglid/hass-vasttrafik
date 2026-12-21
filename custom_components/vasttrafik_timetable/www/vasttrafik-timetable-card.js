@@ -12,6 +12,112 @@ class VasttrafikTimetableCard extends HTMLElement {
         this._resizeObserver = this._createResizeObserver();
         this._resizeObserver?.observe(this);
         this._observedCard = null;
+        this._holdTimer = null;
+        this._tapTimer = null;
+        this._held = false;
+        this._pointerStart = null;
+        this._setupActionHandlers();
+    }
+
+    // Listeners live on the host because the shadow DOM is re-rendered every second.
+    _setupActionHandlers() {
+        this.addEventListener("pointerdown", (event) => {
+            if (event.button !== undefined && event.button !== 0) {
+                return;
+            }
+            this._held = false;
+            this._pointerStart = { x: event.clientX, y: event.clientY };
+            clearTimeout(this._holdTimer);
+            if (this._hasAction("hold_action")) {
+                this._holdTimer = setTimeout(() => {
+                    this._held = true;
+                    this._holdTimer = null;
+                }, 500);
+            }
+        });
+        this.addEventListener("pointermove", (event) => {
+            if (
+                this._pointerStart &&
+                Math.hypot(
+                    event.clientX - this._pointerStart.x,
+                    event.clientY - this._pointerStart.y,
+                ) > 10
+            ) {
+                this._cancelPointer();
+            }
+        });
+        this.addEventListener("pointercancel", () => this._cancelPointer());
+        this.addEventListener("pointerleave", () => this._cancelPointer());
+        this.addEventListener("pointerup", () => {
+            if (!this._pointerStart) {
+                return;
+            }
+            const held = this._held;
+            this._cancelPointer();
+            if (held) {
+                this._handleAction("hold");
+            } else if (this._hasAction("double_tap_action")) {
+                if (this._tapTimer) {
+                    clearTimeout(this._tapTimer);
+                    this._tapTimer = null;
+                    this._handleAction("double_tap");
+                } else {
+                    this._tapTimer = setTimeout(() => {
+                        this._tapTimer = null;
+                        this._handleAction("tap");
+                    }, 250);
+                }
+            } else {
+                this._handleAction("tap");
+            }
+        });
+        this.addEventListener("contextmenu", (event) => {
+            if (this._hasAction("hold_action")) {
+                event.preventDefault();
+            }
+        });
+        this.addEventListener("keydown", (event) => {
+            if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                this._handleAction("tap");
+            }
+        });
+    }
+
+    _cancelPointer() {
+        clearTimeout(this._holdTimer);
+        this._holdTimer = null;
+        this._held = false;
+        this._pointerStart = null;
+    }
+
+    _actionConfig(name) {
+        return this._config?.[name] || {
+            action: name === "tap_action" ? "more-info" : "none",
+        };
+    }
+
+    _hasAction(name) {
+        return this._actionConfig(name).action !== "none";
+    }
+
+    _handleAction(action) {
+        if (!this._hass || !this._hasAction(`${action}_action`)) {
+            return;
+        }
+        this.dispatchEvent(new CustomEvent("hass-action", {
+            bubbles: true,
+            composed: true,
+            detail: {
+                action,
+                config: {
+                    entity: this._entityId(),
+                    tap_action: this._actionConfig("tap_action"),
+                    hold_action: this._actionConfig("hold_action"),
+                    double_tap_action: this._actionConfig("double_tap_action"),
+                },
+            },
+        }));
     }
 
     _createResizeObserver() {
@@ -42,6 +148,13 @@ class VasttrafikTimetableCard extends HTMLElement {
     setConfig(config) {
         this._config = config;
         this._pageStartedAt = Date.now();
+        if (this._hasAction("tap_action")) {
+            this.setAttribute("role", "button");
+            this.tabIndex = 0;
+        } else {
+            this.removeAttribute("role");
+            this.removeAttribute("tabindex");
+        }
     }
 
     connectedCallback() {
@@ -243,6 +356,7 @@ class VasttrafikTimetableCard extends HTMLElement {
         this.shadowRoot.innerHTML = `
             <style>
                 :host { display: block; height: 100%; }
+                ha-card.actionable { cursor: pointer; -webkit-tap-highlight-color: transparent; user-select: none; }
                 ha-card { background: var(--ha-card-background, var(--card-background-color, #fff)); color: var(--primary-text-color, #212121); display: flex; flex-direction: column; height: 100%; overflow: hidden; }
                 ha-card.without-then .columns, ha-card.without-then .departure { grid-template-columns: 24px 48px minmax(0, 1fr) 78px 64px; }
                 .header { padding: 8px 16px 6px; font-size: 26px; font-weight: 700; }
@@ -325,7 +439,7 @@ class VasttrafikTimetableCard extends HTMLElement {
                 ha-card.xl .time strong { font-size: 32px; }
                 ha-card.xl .platform { font-size: 20px; height: 40px; line-height: 40px; width: 40px; }
             </style>
-    <ha-card class="${cardSize} ${showDepartureAfter ? "with-then" : "without-then"}">
+    <ha-card class="${cardSize} ${showDepartureAfter ? "with-then" : "without-then"} ${["tap_action", "hold_action", "double_tap_action"].some((name) => this._hasAction(name)) ? "actionable" : ""}">
         <div class="header">${this._escape(title)}</div>
         <div class="columns"><span class="stop-title">${this._escape(title)}</span><span></span><span></span><span>${this._text("next")}</span>${showDepartureAfter ? `<span>${this._text("then")}</span>` : ""}<span>${this._text("platform")}</span></div>
                 <div class="departures">${pageGroups.map((group) => this._row(group, cardSize, showDepartureAfter, showWheelchair)).join("") || `<div class="empty">${this._text("noDepartures")}</div>`}</div>
@@ -425,6 +539,11 @@ if (!customElements.get("vasttrafik-timetable-card")) {
 }
 
 class VasttrafikTimetableCardEditor extends HTMLElement {
+    constructor() {
+        super();
+        this.attachShadow({ mode: "open" });
+    }
+
     setConfig(config) {
         this._config = config;
         this._render();
@@ -432,102 +551,300 @@ class VasttrafikTimetableCardEditor extends HTMLElement {
 
     set hass(hass) {
         this._hass = hass;
-        const entityOptionsKey = JSON.stringify(this._entityOptions(hass));
-        const language = (hass.locale?.language || hass.language || "en")
-            .toLowerCase();
-        if (
-            entityOptionsKey !== this._entityOptionsKey ||
-            language !== this._language
-        ) {
-            this._render();
-        }
+        this._render();
     }
 
-    _entityOptions(hass) {
-        return Object.keys(hass.states)
-            .filter((entityId) =>
-                entityId.startsWith("sensor.") &&
-                Array.isArray(hass.states[entityId].attributes.departures),
-            )
-            .map((entityId) => ({
-                entityId,
-                name: hass.states[entityId].attributes.stop_name || entityId,
-            }));
+    _labels() {
+        const swedish = (this._hass.locale?.language || this._hass.language || "en")
+            .toLowerCase().startsWith("sv");
+        return swedish
+            ? {
+                entity: "Hållplats",
+                title: "Titel",
+                title_helper: "Lämna tomt för att använda hållplatsens namn",
+                departures: "Avgångar",
+                lines: "Linjer att visa",
+                lines_helper: "Kommaseparerad, t.ex. 10, 12, 19. Lämna tomt för alla.",
+                platforms: "Lägen att visa",
+                platforms_helper: "Kommaseparerad, t.ex. A, C. Lämna tomt för alla.",
+                show_departure_after: "Visa avgång därefter",
+                show_departure_after_helper: "Visar kolumnen Därefter",
+                show_wheelchair_accessible: "Visa rullstolsikon",
+                show_wheelchair_accessible_helper: "Markerar tillgänglighetsanpassade avgångar",
+                appearance: "Utseende",
+                size: "Kortstorlek",
+                page_seconds: "Sekunder per sida",
+                interactions: "Interaktioner",
+                tap_action: "Åtgärd vid tryck",
+                hold_action: "Åtgärd vid långt tryck",
+                double_tap_action: "Åtgärd vid dubbeltryck",
+            }
+            : {
+                entity: "Departure stop",
+                title: "Title",
+                title_helper: "Leave empty to use the stop name",
+                departures: "Departures",
+                lines: "Lines to show",
+                lines_helper: "Comma-separated, e.g. 10, 12, 19. Leave empty for all.",
+                platforms: "Platforms to show",
+                platforms_helper: "Comma-separated, e.g. A, C. Leave empty for all.",
+                show_departure_after: "Show departure after",
+                show_departure_after_helper: "Adds a Then column",
+                show_wheelchair_accessible: "Show wheelchair icon",
+                show_wheelchair_accessible_helper: "Marks wheelchair-accessible departures",
+                appearance: "Appearance",
+                size: "Card size",
+                page_seconds: "Seconds per page",
+                interactions: "Interactions",
+                tap_action: "Tap behavior",
+                hold_action: "Hold behavior",
+                double_tap_action: "Double tap behavior",
+            };
+    }
+
+    _sections() {
+        return [
+            {
+                key: "departures",
+                icon: "mdi:bus-clock",
+                schema: [
+                    { name: "lines", selector: { text: {} } },
+                    { name: "platforms", selector: { text: {} } },
+                ],
+                toggles: [
+                    { name: "show_departure_after", icon: "mdi:clock-time-four-outline" },
+                    { name: "show_wheelchair_accessible", icon: "mdi:wheelchair-accessibility" },
+                ],
+            },
+            {
+                key: "appearance",
+                icon: "mdi:palette-outline",
+                schema: [
+                    {
+                        name: "size",
+                        required: true,
+                        selector: {
+                            select: {
+                                mode: "dropdown",
+                                options: [
+                                    { value: "xs", label: "XS (0.75 row)" },
+                                    { value: "s", label: "S (1 row)" },
+                                    { value: "m", label: "M (1.25 rows)" },
+                                    { value: "l", label: "L (1.5 rows)" },
+                                    { value: "xl", label: "XL (1.5 rows)" },
+                                ],
+                            },
+                        },
+                    },
+                    {
+                        name: "page_seconds",
+                        selector: {
+                            number: {
+                                min: 1,
+                                max: 60,
+                                step: 1,
+                                mode: "slider",
+                                unit_of_measurement: "s",
+                            },
+                        },
+                    },
+                ],
+            },
+            {
+                key: "interactions",
+                icon: "mdi:gesture-tap",
+                schema: [
+                    { name: "tap_action", selector: { ui_action: { default_action: "more-info" } } },
+                    { name: "hold_action", selector: { ui_action: { default_action: "none" } } },
+                    { name: "double_tap_action", selector: { ui_action: { default_action: "none" } } },
+                ],
+            },
+        ];
+    }
+
+    _createForm(schema) {
+        const form = document.createElement("ha-form");
+        form.schema = schema;
+        form.addEventListener("value-changed", (event) => {
+            event.stopPropagation();
+            this._updateConfig(event.detail.value);
+        });
+        return form;
+    }
+
+    _build() {
+        this.shadowRoot.innerHTML = `
+            <style>
+                :host { display: flex; flex-direction: column; gap: 24px; }
+                .preload { display: none; }
+                ha-expansion-panel {
+                    display: block;
+                    --expansion-panel-content-padding: 0;
+                    border-radius: 6px;
+                    --ha-card-border-radius: 6px;
+                }
+                ha-expansion-panel ha-icon[slot="leading-icon"] { color: var(--secondary-text-color); }
+                .content { display: flex; flex-direction: column; gap: 16px; padding: 12px; }
+                .toggles {
+                    border: 1px solid var(--divider-color);
+                    border-radius: 12px;
+                    overflow: hidden;
+                }
+                .toggle-row {
+                    align-items: center;
+                    cursor: pointer;
+                    display: flex;
+                    gap: 16px;
+                    min-height: 64px;
+                    padding: 8px 16px;
+                    box-sizing: border-box;
+                }
+                .toggle-row + .toggle-row { border-top: 1px solid var(--divider-color); }
+                .toggle-icon {
+                    align-items: center;
+                    background: rgba(var(--rgb-primary-color, 3, 169, 244), 0.15);
+                    border-radius: 50%;
+                    color: var(--primary-color);
+                    display: flex;
+                    flex: none;
+                    height: 40px;
+                    justify-content: center;
+                    width: 40px;
+                }
+                .toggle-text { flex: 1; min-width: 0; }
+                .toggle-title { color: var(--primary-text-color); font-weight: 500; }
+                .toggle-description { color: var(--secondary-text-color); font-size: 14px; }
+            </style>
+        `;
+        // Hidden form forces HA to load the lazily imported switch and expansion panel elements.
+        const preload = document.createElement("ha-form");
+        preload.className = "preload";
+        preload.schema = [
+            { name: "preload_boolean", selector: { boolean: {} } },
+            { name: "preload_expandable", type: "expandable", title: "", schema: [] },
+        ];
+        preload.data = {};
+        preload.hass = this._hass;
+        this.shadowRoot.append(preload);
+
+        this._topForm = this._createForm([
+            {
+                name: "entity",
+                required: true,
+                selector: {
+                    entity: {
+                        filter: {
+                            integration: "vasttrafik_timetable",
+                            domain: "sensor",
+                            device_class: "timestamp",
+                        },
+                    },
+                },
+            },
+            { name: "title", selector: { text: {} } },
+        ]);
+        this.shadowRoot.append(this._topForm);
+
+        this._panels = [];
+        this._forms = [this._topForm];
+        this._toggles = [];
+        for (const section of this._sections()) {
+            const panel = document.createElement("ha-expansion-panel");
+            panel.outlined = true;
+            const icon = document.createElement("ha-icon");
+            icon.slot = "leading-icon";
+            icon.icon = section.icon;
+            panel.append(icon);
+
+            const content = document.createElement("div");
+            content.className = "content";
+            const form = this._createForm(section.schema);
+            content.append(form);
+            this._forms.push(form);
+
+            if (section.toggles) {
+                const list = document.createElement("div");
+                list.className = "toggles";
+                for (const toggle of section.toggles) {
+                    const row = document.createElement("div");
+                    row.className = "toggle-row";
+                    row.innerHTML = `
+                        <div class="toggle-icon"><ha-icon icon="${toggle.icon}"></ha-icon></div>
+                        <div class="toggle-text">
+                            <div class="toggle-title"></div>
+                            <div class="toggle-description"></div>
+                        </div>
+                        <ha-switch></ha-switch>
+                    `;
+                    const toggleSwitch = row.querySelector("ha-switch");
+                    toggleSwitch.addEventListener("change", (event) => {
+                        event.stopPropagation();
+                        this._updateConfig({ [toggle.name]: toggleSwitch.checked });
+                    });
+                    row.addEventListener("click", (event) => {
+                        if (event.composedPath().includes(toggleSwitch)) {
+                            return;
+                        }
+                        this._updateConfig({ [toggle.name]: !toggleSwitch.checked });
+                    });
+                    list.append(row);
+                    this._toggles.push({ ...toggle, row, toggleSwitch });
+                }
+                content.append(list);
+            }
+
+            panel.append(content);
+            this.shadowRoot.append(panel);
+            this._panels.push({ panel, key: section.key });
+        }
     }
 
     _render() {
-        if (!this._hass) return;
-        const swedish = (this._hass.locale?.language || this._hass.language || "en")
-            .toLowerCase().startsWith("sv");
-        this._language = (this._hass.locale?.language || this._hass.language || "en")
-            .toLowerCase();
-        const labels = swedish
-            ? {
-                entity: "Hållplats", title: "Titel",
-                titlePlaceholder: "Hållplatsnamn",
-                lines: "Linjer att visa",
-                platforms: "Lägen att visa",
-                after: "Visa avgång efter", size: "Kortstorlek",
-                seconds: "Sekunder per sida", wheelchair: "Visa rullstolsikon",
+        if (!this._hass || !this._config) return;
+        if (!this._topForm) {
+            this._build();
+        }
+        const labels = this._labels();
+        const sizeAliases = { small: "s", medium: "m", large: "l" };
+        const data = {
+            show_departure_after: true,
+            show_wheelchair_accessible: false,
+            page_seconds: 5,
+            ...this._config,
+            entity: this._config.entity || Object.keys(this._hass.states).find((entityId) =>
+                entityId.startsWith("sensor.") &&
+                Array.isArray(this._hass.states[entityId].attributes.departures),
+            ),
+            size: sizeAliases[this._config.size] || this._config.size || "xs",
+        };
+        for (const form of this._forms) {
+            form.hass = this._hass;
+            form.data = data;
+            form.computeLabel = (schema) => labels[schema.name] || schema.name;
+            form.computeHelper = (schema) => labels[`${schema.name}_helper`];
+        }
+        for (const { panel, key } of this._panels) {
+            panel.header = labels[key];
+        }
+        for (const { name, row, toggleSwitch } of this._toggles) {
+            row.querySelector(".toggle-title").textContent = labels[name];
+            row.querySelector(".toggle-description").textContent = labels[`${name}_helper`];
+            toggleSwitch.checked = data[name] === true;
+        }
+    }
+
+    _updateConfig(value) {
+        const config = { ...this._config, ...value };
+        for (const [key, item] of Object.entries(config)) {
+            if (item === undefined || item === "") {
+                delete config[key];
             }
-            : {
-                entity: "Departure stop", title: "Title",
-                titlePlaceholder: "Stop name",
-                lines: "Lines to show",
-                platforms: "Platforms to show",
-                after: "Show departure after", size: "Card size",
-                seconds: "Seconds per page", wheelchair: "Show wheelchair icon",
-            };
-        const entities = this._entityOptions(this._hass);
-        this._entityOptionsKey = JSON.stringify(entities);
-        this.innerHTML = `
-            <style>
-                label { display: grid; gap: 4px; margin: 8px 0; }
-                input, select { box-sizing: border-box; padding: 6px; width: 100%; }
-            </style>
-            <label>${labels.entity}<select id="entity"></select></label>
-            <label>${labels.title}<input id="title" type="text" placeholder="${labels.titlePlaceholder}"></label>
-            <label>${labels.lines} (comma-separated, optional)<input id="lines" type="text" placeholder="10, 12, 19"></label>
-            <label>${labels.platforms} (comma-separated, optional)<input id="platforms" type="text" placeholder="A, C, A2"></label>
-            <label>${labels.after}<select id="show_departure_after">
-                <option value="true" ${this._config?.show_departure_after !== false ? "selected" : ""}>True</option>
-                <option value="false" ${this._config?.show_departure_after === false ? "selected" : ""}>False</option>
-            </select></label>
-            <label>${labels.wheelchair}<select id="show_wheelchair_accessible">
-                <option value="false" ${this._config?.show_wheelchair_accessible !== true ? "selected" : ""}>False</option>
-                <option value="true" ${this._config?.show_wheelchair_accessible === true ? "selected" : ""}>True</option>
-            </select></label>
-            <label>${labels.seconds}<input id="page_seconds" type="number" min="1" max="60"></label>
-            <label>${labels.size}<select id="size">
-                <option value="xs" ${!this._config?.size || this._config?.size === "xs" ? "selected" : ""}>XS (0.75 row)</option>
-                <option value="s" ${this._config?.size === "s" ? "selected" : ""}>S (1 row)</option>
-                <option value="m" ${["m", "medium"].includes(this._config?.size) ? "selected" : ""}>M (1.25 rows)</option>
-                <option value="l" ${this._config?.size === "l" ? "selected" : ""}>L (1.5 rows)</option>
-                <option value="xl" ${this._config?.size === "xl" ? "selected" : ""}>XL (1.5 rows)</option>
-            </select></label>
-        `;
-        const entitySelect = this.querySelector("#entity");
-        for (const { entityId, name } of entities) {
-            entitySelect.add(new Option(name, entityId, false, entityId === this._config?.entity));
         }
-        this.querySelector("#title").value = this._config?.title || "";
-        this.querySelector("#lines").value = this._config?.lines || "";
-        this.querySelector("#platforms").value = this._config?.platforms || "";
-        this.querySelector("#page_seconds").value = this._config?.page_seconds || 5;
-        for (const id of ["entity", "title", "lines", "platforms", "show_departure_after", "show_wheelchair_accessible", "page_seconds", "size"]) {
-            this.querySelector(`#${id}`).addEventListener("change", (event) => {
-                const value = ["show_departure_after", "show_wheelchair_accessible"].includes(id)
-                    ? event.target.value === "true"
-                    : id === "page_seconds"
-                        ? Number(event.target.value)
-                        : event.target.value;
-                this.dispatchEvent(new CustomEvent("config-changed", {
-                    detail: { config: { ...this._config, [id]: value } },
-                    bubbles: true,
-                    composed: true,
-                }));
-            });
-        }
+        this.dispatchEvent(new CustomEvent("config-changed", {
+            detail: { config },
+            bubbles: true,
+            composed: true,
+        }));
     }
 }
 

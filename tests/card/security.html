@@ -91,75 +91,48 @@
         title: payload,
         lines: payload,
         platforms: payload,
-        page_seconds: payload,
+        page_seconds: 7,
       };
       editor.setConfig(config);
       editor.hass = { states: {}, language: "en" };
-      assert(!editor.querySelector("img"), "Editor injected markup");
+      assert(!editor.shadowRoot.querySelector("img"), "Editor injected markup");
+      const forms = [...editor.shadowRoot.querySelectorAll("ha-form:not(.preload)")];
       for (const id of ["title", "lines", "platforms"]) {
         assert(
-          editor.querySelector(`#${id}`).value === payload,
+          forms.every((form) => form.data[id] === payload),
           `${id}: literal value not preserved`,
         );
       }
-      assert(
-        editor.querySelector("#page_seconds").value === "",
-        "Invalid number should be sanitized by input",
-      );
-      editor.setConfig({
-        ...config,
-        lines: ["10", "12"],
-        platforms: "A, C",
-        page_seconds: 7,
+      assert(forms[0].data.page_seconds === 7, "Numeric config not preserved");
+
+      let changed;
+      editor.addEventListener("config-changed", (event) => {
+        changed = event.detail.config;
       });
+      forms[1].dispatchEvent(new CustomEvent("value-changed", {
+        detail: { value: { ...forms[1].data, lines: "19", platforms: "" } },
+      }));
+      assert(changed.lines === "19", "Form change not applied");
+      assert(!("platforms" in changed), "Empty value should be removed");
+      assert(changed.entity === config.entity, "Existing config was lost");
+
+      const rows = [...editor.shadowRoot.querySelectorAll(".toggle-row")];
+      assert(rows.length === 2, "Toggle rows missing");
+      const wheelchairSwitch = rows[1].querySelector("ha-switch");
+      assert(wheelchairSwitch.checked === false, "Wheelchair default incorrect");
+      rows[1].querySelector(".toggle-title").click();
       assert(
-        editor.querySelector("#lines").value === "10,12",
-        "Array line config not preserved",
+        changed.show_wheelchair_accessible === true,
+        "Toggle row did not enable setting",
       );
-      assert(
-        editor.querySelector("#platforms").value === "A, C",
-        "Platform config not preserved",
-      );
-      assert(
-        editor.querySelector("#page_seconds").value === "7",
-        "Numeric config not preserved",
-      );
-      for (const [id, input, expected] of [
-        ["lines", "19", "19"],
-        ["platforms", "B", "B"],
-        ["page_seconds", "9", 9],
-      ]) {
-        let changed;
-        editor.addEventListener(
-          "config-changed",
-          (event) => {
-            changed = event.detail.config;
-          },
-          { once: true },
-        );
-        editor.querySelector(`#${id}`).value = input;
-        editor.querySelector(`#${id}`).dispatchEvent(new Event("change"));
-        assert(
-          changed[id] === expected,
-          `${id}: config-changed value incorrect`,
-        );
-        assert(
-          changed.entity === config.entity,
-          `${id}: existing config was lost`,
-        );
-      }
+      assert(changed.entity === config.entity, "Toggle lost existing config");
+
       editor.setConfig({});
+      assert(forms[0].data.page_seconds === 5, "Default page seconds incorrect");
+      assert(forms[0].data.size === "xs", "Default size incorrect");
       assert(
-        editor.querySelector("#lines").value === "",
-        "Default lines incorrect",
-      );
-      assert(
-        editor.querySelector("#platforms").value === "",
-        "Default platforms incorrect",
-      );
-      assert(
-        editor.querySelector("#page_seconds").value === "5",
-        "Default page seconds incorrect",
+        rows[0].querySelector("ha-switch").checked === true,
+        "Default show departure after incorrect",
       );
       results.textContent = `PASS: ${checks} checks`;
     } catch (error) {

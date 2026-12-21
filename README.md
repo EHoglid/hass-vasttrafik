@@ -118,6 +118,21 @@ Card settings:
 - `show_departure_after`: `true` or `false`, default `true`. When false, the
   `Then/Därefter` column is hidden entirely.
 - `page_seconds`: page rotation interval from 1 to 60 seconds (default: 5).
+- `tap_action`, `hold_action`, `double_tap_action`: standard Home Assistant
+  [card actions](https://www.home-assistant.io/dashboards/actions/), such as
+  `more-info`, `navigate`, `url`, `perform-action`, or `none`. They can also be
+  set from the visual card editor. By default, tapping opens the entity's
+  more-info dialog and hold/double-tap do nothing.
+
+```yaml
+tap_action:
+  action: more-info
+hold_action:
+  action: navigate
+  navigation_path: /dashboard-travel/departures
+double_tap_action:
+  action: none
+```
 
 The card automatically rotates through additional pages and shows the current
 page, progress bar, and page indicators. The JavaScript card only requires a
