@@ -1,8 +1,10 @@
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
-addopts = "-ra"
+# Let Home Assistant install its httpx alias before respx is imported.
+addopts = "-ra -p no:respx"
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 filterwarnings = [
 	"ignore:Inheritance class HomeAssistantApplication from web\\.Application is discouraged:DeprecationWarning",
 	"ignore:'asyncio\\.iscoroutinefunction' is deprecated and slated for removal in Python 3\\.16; use inspect\\.iscoroutinefunction\\(\\) instead:DeprecationWarning",
