@@ -272,7 +272,7 @@ content: |
 
 ## Development
 
-Create a local test environment with:
+Create a local test environment (Python 3.14.2 or newer) with:
 
 ```bash
 python -m venv .venv
