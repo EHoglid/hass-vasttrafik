@@ -10,7 +10,7 @@ if sys.platform == "win32":
         allow_module_level=True,
     )
 
-from pytest_homeassistant_custom_component.common import (  # noqa: E402
+from pytest_homeassistant.common import (  # noqa: E402
     MockConfigEntry,
     async_capture_events,
 )
